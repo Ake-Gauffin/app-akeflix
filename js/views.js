@@ -43,7 +43,7 @@ export function rails(el) {
 }
 const loading = () => html`<div class="load" role="status"><span class="spin"></span><span class="sr">${tr('Laddar')}</span></div>`;
 const bones = () => html`<div class="bones" role="status" aria-label="${tr('Laddar')}"><div class="b-h"></div>${[1, 2].map(() => html`<div class="b-r">${[1, 2, 3, 4, 5, 6, 7].map(() => html`<i></i>`)}</div>`)}</div>`;
-export const failed = (e) => html`<div class="empty"><h2>${tr('Det gick inte att ladda')}</h2><p>${e.message}</p><button class="btn play" data-act="reload">${tr('Försök igen')}</button></div>`;
+export const failed = (e) => html`<div class="empty"><h2>${tr('Det gick inte att ladda')}</h2><p>${e.message}</p><button class="btn play" data-act="reload">${tr('Försök igen')}</button> ${navigator.onLine && e.status !== 0 ? '' : html`<a class="btn" href="#/nedladdningar">${tr('Till nedladdningar')}</a>`}</div>`;
 
 let libs;
 export const resetLibs = () => { libs = null; pick = null; };
@@ -164,13 +164,14 @@ export async function detail(el, id, alive) {
       <div class="acts">${coll ? '' : act.play(p, `${pos ? tr('Fortsätt') : tr('Spela')}${ser && p.Type === 'Episode' ? ` ${epCode(p)}` : ''}`)}${pos ? html`<button class="btn" data-play="${p.Id}" data-start="0">${icon('back10')}${tr('Från början')}</button>` : ''}${act.list(i)}${act.seen(i)}${act.save(i)}</div></div></div>
     <div class="d-b"><div class="d-c"><div>${facts(i, seasons.length)}${i.Type === 'Episode' ? html`<h3 class="ep-h">${epCode(i)} ${i.Name}</h3>` : ''}<p class="plot">${i.Overview || tr('Beskrivning saknas.')}</p></div>
       <dl>${cast.length ? html`<dt>${tr('Medverkande')}</dt><dd>${cast.slice(0, 4).join(', ')}</dd>` : ''}${i.Genres?.length ? html`<dt>${tr('Genre')}</dt><dd>${i.Genres.join(', ')}</dd>` : ''}${dir.length ? html`<dt>${tr('Regi')}</dt><dd>${dir.slice(0, 3).join(', ')}</dd>` : ''}${hd ? html`<dt>${tr('Bild')}</dt><dd>${hd}</dd>` : ''}${i.Type === 'Episode' ? html`<dt>${tr('Serie')}</dt><dd><a href="#/titel/${i.SeriesId}">${i.SeriesName}</a></dd>` : ''}</dl></div>
-    ${ser && seasons.length ? html`<section class="eps"><header><h3>${tr('Avsnitt')}</h3>${seasons.length > 1 ? html`<label class="sel"><span class="sr">${tr('Säsong')}</span><select>${seasons.map((s) => html`<option value="${s.Id}">${s.Name}</option>`)}</select>${icon('down')}</label>` : html`<span>${seasons[0].Name}</span>`}</header><ol></ol></section>` : ''}
+    ${ser && seasons.length ? html`<section class="eps"><header><h3>${tr('Avsnitt')}</h3>${seasons.length > 1 ? html`<label class="sel"><span class="sr">${tr('Säsong')}</span><select>${seasons.map((s) => html`<option value="${s.Id}">${s.Name}</option>`)}</select>${icon('down')}</label>` : html`<span class="one">${seasons[0].Name}</span>`}<button class="rb" data-dls="${i.Id}" aria-label="${tr('Ladda ner säsongen')}" title="${tr('Ladda ner säsongen')}">${icon('down2')}</button></header><ol></ol></section>` : ''}
     ${coll ? html`<section><h3>${tr('I samlingen')}</h3><div class="grid">${kids.map(card)}</div></section>` : ''}
     ${sim.length ? html`<section><h3>${tr('Liknande')}</h3><div class="grid">${sim.map(card)}</div></section>` : ''}
     ${cast.length > 4 ? html`<section class="about"><h3>${tr('Om {x}', { x: titleOf(i) })}</h3><p><span>${tr('Medverkande')}</span> ${(i.People || []).filter((x) => x.Type === 'Actor').slice(0, 20).map((x) => x.Role ? `${x.Name} (${x.Role})` : x.Name).join(', ')}</p></section>` : ''}</div>`);
   if (!ser || !seasons.length) return;
   const ol = $('.eps ol', el), sel = $('.eps select', el);
   const show = async (sid) => {
+    const sb = $('[data-dls]', el); sb.dataset.season = sid; sb.dataset.label = `${i.Name}, ${seasons.find((s) => s.Id === sid)?.Name}`;
     set(ol, loading());
     const r = await api(`/Shows/${id}/Episodes`, { q: { ...q, seasonId: sid, isMissing: false, fields: FIELDS } }).catch((e) => e);
     if (!alive() || sel && sel.value !== sid) return;

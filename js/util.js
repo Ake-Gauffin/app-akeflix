@@ -49,6 +49,6 @@ export function sheet(title, body, onPick, opt = {}) {
   return { el: d, close };
 }
 export const confirmSheet = (title, text, yes) => new Promise((res) => {
-  const s = sheet(title, html`<p class="sheet-p">${text}</p><div class="row"><button class="btn lit" data-v="1">${yes}</button><button class="btn" data-x>${tr('Avbryt')}</button></div>`, () => res(true));
+  const s = sheet(title, html`<p class="sheet-p">${text}</p><div class="acts"><button class="btn play" data-v="1">${yes}</button><button class="btn" data-x>${tr('Avbryt')}</button></div>`, () => res(true));
   new MutationObserver((_, o) => { if (!s.el.isConnected) { o.disconnect(); res(false); } }).observe(s.el.parentNode, { childList: true });
 });

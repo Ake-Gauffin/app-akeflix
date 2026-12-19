@@ -37,20 +37,21 @@ function profile() {
 }
 
 /* ---------- Starta ---------- */
-export async function play(first, start = 0) {
+// local: { url, subs, onPos } spelar en nedladdad fil utan att fråga servern.
+export async function play(first, start = 0, local = null) {
   if (S) await stop(false);
   const me = ++run;
   ui(); root.hidden = false; document.body.classList.add('playing'); root.classList.add('busy');
-  S = { item: first, queue: [first], at: 0, level: 0, audio: null, sub: null, start };
+  S = { item: first, queue: [first], at: 0, level: 0, audio: null, sub: null, start, local };
   labels();
   try { await load(start); } catch (e) { if (me === run) { toast(e.message, true); close(); } return; }
-  queueFrom(first).then((q) => { if (me === run && S) { S.queue = q; S.at = 0; labels(); } });
+  if (!local) queueFrom(first).then((q) => { if (me === run && S) { S.queue = q; S.at = 0; labels(); } });
 }
 
 async function load(start) {
   const me = ++run, s = S, i = s.item;
   root.classList.add('busy');
-  const info = await post(`/Items/${i.Id}/PlaybackInfo`, {
+  const info = s.local ? { MediaSources: [{ Id: i.Id, RunTimeTicks: DEMO ? 9e8 : i.RunTimeTicks, SupportsDirectPlay: true, DefaultSubtitleStreamIndex: s.local.subs.find((x) => (prefs.lang === 'sv' ? /^(sv|swe)/ : /^(en|eng)/).test(x.Language || ''))?.Index, MediaStreams: s.local.subs.map((x) => ({ ...x, Type: 'Subtitle', DeliveryMethod: 'External' })) }] } : await post(`/Items/${i.Id}/PlaybackInfo`, {
     UserId: uid(), StartTimeTicks: Math.round(start), MaxStreamingBitrate: store.quality || 120e6, MediaSourceId: s.src?.Id,
     AudioStreamIndex: s.audio, SubtitleStreamIndex: s.sub, DeviceProfile: profile(), AutoOpenLiveStream: true,
     EnableDirectPlay: s.level === 0 && !s.noDirect, EnableDirectStream: s.level < 2, EnableTranscoding: true, AllowVideoStreamCopy: s.level < 2, AllowAudioStreamCopy: s.level < 2,
@@ -63,7 +64,7 @@ async function load(start) {
   s.audio ??= src.DefaultAudioStreamIndex ?? null; s.sub ??= src.DefaultSubtitleStreamIndex ?? -1;
   s.runtime = src.RunTimeTicks || i.RunTimeTicks || 0;
   const direct = s.level === 0 && src.SupportsDirectPlay && !s.noDirect;
-  const u = DEMO ? DEMO.video : direct ? authed(`/Videos/${i.Id}/stream`, { static: true, mediaSourceId: src.Id, deviceId: store.deviceId, tag: src.ETag }) : src.TranscodingUrl && abs(src.TranscodingUrl);
+  const u = DEMO ? DEMO.video : s.local ? s.local.url : direct ? authed(`/Videos/${i.Id}/stream`, { static: true, mediaSourceId: src.Id, deviceId: store.deviceId, tag: src.ETag }) : src.TranscodingUrl && abs(src.TranscodingUrl);
   if (!u) throw new Error(tr('Servern kunde inte förbereda filen.'));
   s.method = direct ? 'DirectPlay' : 'Transcode';
   // Filen kan ha bytts ut mot en kortare. Demofilmen är bara 90 sekunder, så där skalas positionen om.
@@ -88,6 +89,7 @@ async function load(start) {
 // Om direktspelning fallerar: packa om. Om det också fallerar: koda om.
 function fallback() {
   if (!S || S.falling) return;
+  if (S.local) { toast(tr('Webbläsaren klarar inte det här formatet. Spara filen och öppna den i VLC.'), true); return close(); }
   if (S.level >= 2) { toast(tr('Filen gick inte att spela upp.'), true); return close(); }
   S.falling = true; S.level++;
   load(now() || S.start).catch((e) => { toast(e.message, true); close(); }).finally(() => { if (S) S.falling = false; });
@@ -103,11 +105,14 @@ const isBurned = (n) => { const x = streams('Subtitle').find((y) => y.Index === 
 async function subtitles() {
   $$('track', v).forEach((t) => { URL.revokeObjectURL(t.src); t.remove(); });
   const s = S, x = streams('Subtitle').find((y) => y.Index === s.sub);
-  if (!x || x.DeliveryMethod !== 'External' || !x.DeliveryUrl) return;
+  if (!x || x.DeliveryMethod !== 'External' || !x.DeliveryUrl && !x.vtt) return;
   try {
-    const u = new URL(abs(DEMO && prefs.lang === 'en' ? 'demo/film.en.vtt' : x.DeliveryUrl)); if (!/apikey|api_key/i.test(u.search)) u.searchParams.set('ApiKey', store.token);
-    const r = await fetch(u); if (!r.ok) throw 0;
-    const b = URL.createObjectURL(new Blob([await r.text()], { type: 'text/vtt' }));
+    let text = x.vtt;
+    if (!text) {
+      const u = new URL(abs(DEMO && prefs.lang === 'en' ? 'demo/film.en.vtt' : x.DeliveryUrl)); if (!/apikey|api_key/i.test(u.search)) u.searchParams.set('ApiKey', store.token);
+      const r = await fetch(u); if (!r.ok) throw 0; text = await r.text();
+    }
+    const b = URL.createObjectURL(new Blob([text], { type: 'text/vtt' }));
     if (S !== s || s.sub !== x.Index) return URL.revokeObjectURL(b);
     const t = document.createElement('track'); t.kind = 'subtitles'; t.label = x.DisplayTitle || tr('Undertext'); t.srclang = (x.Language || 'und').slice(0, 2); t.src = b; t.default = true;
     t.onload = () => { s.shifted = 0; shiftSubs(); lift(); }; v.append(t); t.track.mode = 'showing';
@@ -179,8 +184,8 @@ function report() { if (S?.started) post('/Sessions/Playing/Progress', body()).c
 async function stop(wait = true) {
   if (!S) return;
   clearInterval(rep);
-  const b = body(), was = S.started; release(); run++; S = null;
-  v.pause(); v.removeAttribute('src'); v.load();
+  const b = body(), was = S.started; if (was) S.local?.onPos(b.PositionTicks, S.runtime); const bye = S.local?.bye; release(); run++; S = null;
+  v.pause(); v.removeAttribute('src'); v.load(); bye?.();
   if (was) { const p = post('/Sessions/Playing/Stopped', b).catch(() => {}); if (wait) await p; }
 }
 addEventListener('pagehide', () => { if (S?.started) api('/Sessions/Playing/Stopped', { method: 'POST', body: body(), keepalive: true }).catch(() => {}); });

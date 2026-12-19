@@ -5,7 +5,7 @@ import * as V from './views.js';
 import * as R from './remote.js';
 import { cast } from './cast.js';
 import * as P from './player.js';
-import { download } from './download.js';
+import { download, downloadSeason, downloadsPage, downloads } from './download.js';
 
 const root = $('#app');
 let navId = 0, frame, dockKey = '';
@@ -61,18 +61,22 @@ async function start(stay) {
   qi.onblur = () => { if (!qi.value) openSearch(false); };
   qi.onkeydown = (e) => { if (e.key === 'Escape') { qi.value = ''; V.setQuery(''); qi.blur(); if (location.hash === '#/sok') location.hash = beforeSearch; } };
   qs.onsubmit = (e) => { e.preventDefault(); qi.blur(); };
-  R.listen(P.incoming); R.initCast(); R.poll(); route({ stay: stay === true }); chrome_();
+  downloads.init(); R.listen(P.incoming); R.initCast(); R.poll(); route({ stay: stay === true }); chrome_();
   api('/Users/Me').then((u) => save({ admin: !!u.Policy?.IsAdministrator, castApp: u.Configuration?.CastReceiverId })).catch(() => {});
 }
 let beforeSearch = '#/';
 function openSearch(on) { const q = $('.qs'); if (!q) return; q.classList.toggle('open', on); const i = $('input', q); i.tabIndex = on ? 0 : -1; if (on) i.focus(); }
 function nav(libs) {
   const ic = { movies: 'film', tvshows: 'tv' }, L = libs.map((l) => ['#/bibliotek/' + l.Id, ic[l.CollectionType] || 'folder', l.Name]);
-  const my = ['#/favoriter', 'plus', tr('Min lista')], sw = CFG.jellyswipe ? [['#/swipe', 'swipe', 'Jellyswipe']] : [];
-  set($('.nav'), html`${[['#/', 'home', tr('Hem')], ...L.slice(0, 5), my, ...sw].map(([h, , n]) => html`<a href="${h}">${n}</a>`)}`);
-  set($('.tabs'), html`${[['#/', 'home', tr('Hem')], ...L.slice(0, 2), ['#/sok', 'search', tr('Sök')], ...(sw.length ? sw : [my])].map(([h, i, n]) => html`<a href="${h}">${icon(i)}<span>${n}</span></a>`)}`);
+  const my = ['#/favoriter', 'plus', tr('Min lista')], dlt = ['#/nedladdningar', 'down2', tr('Nedladdat')], badge = html`<i class="nb" hidden></i>`, sw = CFG.jellyswipe ? [['#/swipe', 'swipe', 'Jellyswipe']] : [];
+  set($('.nav'), html`${[['#/', 'home', tr('Hem')], ...L.slice(0, 5), my, ...sw, dlt].map(([h, , n]) => html`<a href="${h}">${n}${h === dlt[0] ? badge : ''}</a>`)}`);
+  set($('.tabs'), html`${[['#/', 'home', tr('Hem')], ...L.slice(0, 2), ['#/sok', 'search', tr('Sök')], ...(sw.length ? sw : [my]), dlt].map(([h, i, n]) => html`<a href="${h}">${icon(i)}<span>${n}</span>${h === dlt[0] ? badge : ''}</a>`)}`);
+  count();
   mark();
 }
+// Siffran på fliken: hur många procent som är klart av det som laddas, annars hur många som väntar.
+function count() { const l = downloads.active(), r = l.find((d) => d.state === 'run'), t = r?.size ? Math.floor(r.got / r.size * 100) + '%' : l.length || ''; $$('.nb').forEach((x) => { x.hidden = !t; if (x.textContent !== String(t)) x.textContent = t; }); }
+downloads.onChange(count);
 function mark() { const h = isTitle(location.hash) ? shown : location.hash || '#/'; $$('.nav a, .tabs a').forEach((x) => x.toggleAttribute('aria-current', x.getAttribute('href') === h)); }
 addEventListener('scroll', () => document.body.classList.toggle('scrolled', scrollY > 24), { passive: true });
 
@@ -103,7 +107,7 @@ async function page(hash, opt, back) {
   const [, a = '', b] = hash.split('/'), id = ++viewId, alive = () => id === viewId && !!store.token;
   if (a !== 'sok' && $('.qs input')?.value) { $('.qs input').value = ''; V.setQuery(''); openSearch(false); }
   const el = document.createElement('main'); el.id = 'view'; el.tabIndex = -1;
-  const view = { '': V.home, bibliotek: V.library, favoriter: (e, _, al) => V.library(e, 'favoriter', al), sok: V.search, server: V.server, swipe }[a] || V.home;
+  const view = { '': V.home, bibliotek: V.library, favoriter: (e, _, al) => V.library(e, 'favoriter', al), sok: V.search, server: V.server, nedladdningar: downloadsPage, swipe }[a] || V.home;
   const load = async () => { try { await view(el, b && decodeURIComponent(b), alive); } catch (e) { if (alive() && e.status !== 401) set(el, V.failed(e)); } };
   const place = () => { $('#view').replaceWith(el); if (frame) frame.hidden = a !== 'swipe'; document.body.classList.toggle('swiping', a === 'swipe'); scrollTo(0, y); };
   if (a === 'sok' || a === 'swipe') { place(); return load(); }
@@ -247,6 +251,8 @@ document.addEventListener('click', (e) => {
   if (fv || sn) { flag(fv || sn, fv ? 'fav' : 'seen'); return; }
   const p = e.target.closest('[data-play]');
   if (p) { closePop(); p.disabled = true; go(p.dataset.play, +p.dataset.start || 0).catch((x) => toast(x.message, true)).finally(() => { p.disabled = false; }); return; }
+  const ds = e.target.closest('[data-dls]');
+  if (ds) { downloadSeason(ds.dataset.dls, ds.dataset.season, ds.dataset.label).catch((x) => toast(x.message, true)); return; }
   const dl = e.target.closest('[data-dl]');
   if (dl) { download(dl.dataset.dl).catch((x) => toast(x.message, true)); return; }
   const c = e.target.closest('[data-c]');
@@ -315,3 +321,4 @@ document.addEventListener('keydown', (e) => {
 });
 
 start();
+if (!DEMO && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
