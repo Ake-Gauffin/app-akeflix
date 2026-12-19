@@ -45,27 +45,21 @@ export async function api(path, { method = 'GET', q, body, keepalive } = {}) {
 }
 export const post = (path, body, q) => api(path, { method: 'POST', body, q });
 
-export const FIELDS = 'PrimaryImageAspectRatio,Overview';
+export const FIELDS = 'PrimaryImageAspectRatio,Overview,Genres';
 export const items = (q) => api('/Items', { q: { userId: uid(), recursive: true, fields: FIELDS, enableTotalRecordCount: true, ...q } });
 export const item = (id) => api(`/Items/${id}`, { q: { userId: uid() } });
 
-// Bildadresser. Faller tillbaka på seriens bild när avsnittet saknar egen.
+// Bildadresser. poster: stående affisch. thumb: liggande med titeln i bilden. still: bild ur avsnittet.
+// back: stor bakgrund. logo: titeln som genomskinlig bild. Tom sträng om bilden inte finns.
 export function img(i, kind, w) {
   if (DEMO) return DEMO.img(i, kind);
-  const T = i.ImageTags || {}; let id, type, tag;
-  if (kind === 'poster') {
-    if (i.Type === 'Episode' && i.SeriesPrimaryImageTag) [id, type, tag] = [i.SeriesId, 'Primary', i.SeriesPrimaryImageTag];
-    else if (T.Primary) [id, type, tag] = [i.Id, 'Primary', T.Primary];
-    else if (i.PrimaryImageTag) [id, type, tag] = [i.PrimaryImageItemId || i.Id, 'Primary', i.PrimaryImageTag];
-  } else if (kind === 'wide' && i.Type === 'Episode' && T.Primary) [id, type, tag] = [i.Id, 'Primary', T.Primary];
-  else if (kind === 'wide' && T.Thumb) [id, type, tag] = [i.Id, 'Thumb', T.Thumb];
-  if (!id && kind !== 'poster') {
-    if (i.BackdropImageTags?.length) [id, type, tag] = [i.Id, 'Backdrop/0', i.BackdropImageTags[0]];
-    else if (i.ParentBackdropImageTags?.length) [id, type, tag] = [i.ParentBackdropItemId, 'Backdrop/0', i.ParentBackdropImageTags[0]];
-    else if (i.BackdropImageTag) [id, type, tag] = [i.BackdropItemId || i.Id, 'Backdrop/0', i.BackdropImageTag];
-    else if (kind === 'wide' && T.Primary) [id, type, tag] = [i.Id, 'Primary', T.Primary];
-  }
-  return id ? url(`/Items/${id}/Images/${type}`, { fillWidth: w, quality: 88, tag }) : '';
+  const T = i.ImageTags || {}, ep = i.Type === 'Episode'; let h;
+  if (kind === 'poster') h = ep && i.SeriesPrimaryImageTag ? [i.SeriesId, 'Primary', i.SeriesPrimaryImageTag] : !ep && T.Primary ? [i.Id, 'Primary', T.Primary] : null;
+  else if (kind === 'thumb') h = !ep && T.Thumb ? [i.Id, 'Thumb', T.Thumb] : i.ParentThumbImageTag ? [i.ParentThumbItemId, 'Thumb', i.ParentThumbImageTag] : i.SeriesThumbImageTag ? [i.SeriesId, 'Thumb', i.SeriesThumbImageTag] : null;
+  else if (kind === 'still') h = T.Primary ? [i.Id, 'Primary', T.Primary] : null;
+  else if (kind === 'logo') h = T.Logo ? [i.Id, 'Logo', T.Logo] : i.ParentLogoImageTag ? [i.ParentLogoItemId, 'Logo', i.ParentLogoImageTag] : null;
+  else if (kind === 'back') h = i.BackdropImageTags?.length ? [i.Id, 'Backdrop/0', i.BackdropImageTags[0]] : i.ParentBackdropImageTags?.length ? [i.ParentBackdropItemId, 'Backdrop/0', i.ParentBackdropImageTags[0]] : i.BackdropImageTag ? [i.BackdropItemId || i.Id, 'Backdrop/0', i.BackdropImageTag] : null;
+  return h ? url(`/Items/${h[0]}/Images/${h[1]}`, { [kind === 'logo' ? 'maxWidth' : 'fillWidth']: w, quality: 88, tag: h[2] }) : '';
 }
 
 export async function finishLogin(r) {

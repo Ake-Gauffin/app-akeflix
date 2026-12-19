@@ -5,6 +5,7 @@ import * as V from './views.js';
 import * as R from './remote.js';
 import { cast } from './cast.js';
 import * as P from './player.js';
+import { download } from './download.js';
 
 const root = $('#app');
 let navId = 0, frame, dockKey = '';
@@ -12,11 +13,12 @@ let navId = 0, frame, dockKey = '';
 /* ---------- Inloggning ---------- */
 function login(note) {
   P.active() && P.close(); R.hangup(); frame?.remove(); frame = null; document.body.className = 'out';
-  set(root, html`<main class="login"><h1 class="brand">Akeflix</h1>${note ? html`<p class="hint">${note}</p>` : ''}
+  set(root, html`<main class="login"><img class="splash" src="${base()}/Branding/Splashscreen" alt="" data-splash><h1 class="brand">Akeflix</h1>${note ? html`<p class="hint">${note}</p>` : ''}
     <form><label>${tr('Användarnamn')}<input name="u" autocomplete="username" autocapitalize="none" required></label><label>${tr('Lösenord')}<input name="p" type="password" autocomplete="current-password"></label>
-    <button class="btn lit big">${tr('Logga in')}</button><p class="err" role="alert"></p></form>
+    <button class="btn play">${tr('Logga in')}</button><p class="err" role="alert"></p></form>
     <button class="btn" data-l="quick" hidden>${tr('Logga in med snabbkod')}</button><div class="qc"></div>
-    <details><summary>${tr('Serveradress')}</summary><label>${tr('Adress till Jellyfin')}<input name="srv" inputmode="url" placeholder="${base()}" value="${store.server || ''}"></label><p class="hint">${tr('Lämna tomt för att använda samma adress som appen.')}</p></details><button class="ib look" data-act="look" aria-label="${tr('Färgtema')}, ${tr('Språk')}">${icon('palette')}</button></main>`);
+    <details><summary>${tr('Serveradress')}</summary><label>${tr('Adress till Jellyfin')}<input name="srv" inputmode="url" placeholder="${base()}" value="${store.server || ''}"></label><p class="hint">${tr('Lämna tomt för att använda samma adress som appen.')}</p></details><button class="ib look" data-act="look" aria-label="${tr('Utseende')}, ${tr('Språk')}">${icon('palette')}</button></main>`);
+  const sp = $('[data-splash]', root); sp.onerror = () => sp.remove(); // Jellyfins egen startbild, om den är påslagen
   const form = $('form', root), err = $('.err', root), quick = $('[data-l=quick]', root), srv = $('[name=srv]', root);
   const done = async (r) => { await finishLogin(r); location.hash = '#/'; start(); };
   const probe = () => api('/QuickConnect/Enabled').then((x) => { quick.hidden = x !== true; err.textContent = ''; }).catch((e) => { err.textContent = e.message; });
@@ -48,89 +50,107 @@ whenAuthLost(async () => { await logout(true); login(tr('Du har loggats ut. Logg
 /* ---------- Skal ---------- */
 async function start(stay) {
   if (!store.token) return login();
-  document.body.className = ''; V.resetLibs(); dockKey = '';
+  document.body.className = ''; V.resetLibs(); V.known.clear(); dockKey = ''; here = shown = '';
   set(root, html`<header class="top"><a class="brand" href="#/">Akeflix</a><nav class="nav" aria-label="${tr('Meny')}"></nav>
-    <form class="qs" role="search">${icon('search')}<input type="search" placeholder="${tr('Sök')}" aria-label="${tr('Sök')}" autocomplete="off"><kbd>/</kbd></form>
-    <button class="dev" data-act="devices"></button><button class="ib me" data-act="me" aria-label="${tr('Konto')}">${icon('user')}</button></header>
-    <main id="view" tabindex="-1"></main><div id="dock"></div>`);
+    <form class="qs" role="search"><button type="button" class="ib" data-act="search" aria-label="${tr('Sök')}">${icon('search')}</button><input type="search" placeholder="${tr('Film, serie, avsnitt')}" aria-label="${tr('Sök')}" autocomplete="off" tabindex="-1"></form>
+    <button class="dev" data-act="devices"></button><button class="me" data-act="me" aria-label="${tr('Konto')}">${(store.userName || '?')[0].toUpperCase()}</button></header>
+    <main id="view" tabindex="-1"></main><div id="dock"></div><nav class="tabs" aria-label="${tr('Meny')}"></nav>`);
   nav([]); V.libraries().then(nav).catch(() => {});
   const qs = $('.qs'), qi = $('input', qs);
   qi.oninput = () => { V.setQuery(qi.value); if (!location.hash.startsWith('#/sok')) location.hash = '#/sok'; };
+  qi.onblur = () => { if (!qi.value) openSearch(false); };
+  qi.onkeydown = (e) => { if (e.key === 'Escape') { qi.value = ''; V.setQuery(''); qi.blur(); if (location.hash === '#/sok') location.hash = beforeSearch; } };
   qs.onsubmit = (e) => { e.preventDefault(); qi.blur(); };
   R.listen(P.incoming); R.initCast(); R.poll(); route({ stay: stay === true }); chrome_();
   api('/Users/Me').then((u) => save({ admin: !!u.Policy?.IsAdministrator, castApp: u.Configuration?.CastReceiverId })).catch(() => {});
 }
-// Biblioteken ligger direkt i menyn. På mobilen får de två första plats, resten finns som knappar på Hem.
+let beforeSearch = '#/';
+function openSearch(on) { const q = $('.qs'); if (!q) return; q.classList.toggle('open', on); const i = $('input', q); i.tabIndex = on ? 0 : -1; if (on) i.focus(); }
 function nav(libs) {
-  const ic = { movies: 'film', tvshows: 'tv' };
-  set($('.nav'), html`${[['#/', 'home', tr('Hem')], ...libs.slice(0, 4).map((l, k) => ['#/bibliotek/' + l.Id, ic[l.CollectionType] || 'folder', l.Name, k > 1 ? 'desk' : '']), ['#/sok', 'search', tr('Sök'), 'mob'], ...(CFG.jellyswipe ? [['#/swipe', 'swipe', 'Jellyswipe']] : []), ...(store.admin ? [['#/server', 'server', 'Server', 'desk']] : [])].map(([h, i, n, c]) => html`<a href="${h}" class="${c}">${icon(i)}<span>${n}</span></a>`)}`);
+  const ic = { movies: 'film', tvshows: 'tv' }, L = libs.map((l) => ['#/bibliotek/' + l.Id, ic[l.CollectionType] || 'folder', l.Name]);
+  const my = ['#/favoriter', 'plus', tr('Min lista')], sw = CFG.jellyswipe ? [['#/swipe', 'swipe', 'Jellyswipe']] : [];
+  set($('.nav'), html`${[['#/', 'home', tr('Hem')], ...L.slice(0, 5), my, ...sw].map(([h, , n]) => html`<a href="${h}">${n}</a>`)}`);
+  set($('.tabs'), html`${[['#/', 'home', tr('Hem')], ...L.slice(0, 2), ['#/sok', 'search', tr('Sök')], ...(sw.length ? sw : [my])].map(([h, i, n]) => html`<a href="${h}">${icon(i)}<span>${n}</span></a>`)}`);
   mark();
 }
-// Blocket bakom vald flik glider till nästa.
-function mark() {
-  const n = $('.nav'); if (!n) return; let cur;
-  $$('a', n).forEach((x) => { const on = x.getAttribute('href') === (location.hash || '#/'); x.toggleAttribute('aria-current', on); if (on && x.offsetWidth) cur = x; });
-  let m = $('.mark', n); if (!m) { m = document.createElement('i'); m.className = 'mark'; n.prepend(m); }
-  m.style.opacity = cur ? 1 : 0; if (cur) { m.style.width = cur.offsetWidth + 'px'; m.style.transform = `translateX(${cur.offsetLeft}px)`; }
-}
-addEventListener('resize', mark); document.fonts?.ready.then(mark);
+function mark() { const h = isTitle(location.hash) ? shown : location.hash || '#/'; $$('.nav a, .tabs a').forEach((x) => x.toggleAttribute('aria-current', x.getAttribute('href') === h)); }
+addEventListener('scroll', () => document.body.classList.toggle('scrolled', scrollY > 24), { passive: true });
 
-/* ---------- Övergångar ---------- */
-const doc = document.documentElement;
+/* ---------- Sidor ---------- */
+const doc = document.documentElement, modal = $('#modal');
 const still = () => ui.calm || matchMedia('(prefers-reduced-motion: reduce)').matches || document.hidden;
-function transition(kind, swap) {
-  if (!document.startViewTransition || still()) { swap(); return Promise.resolve(); }
-  doc.classList.add(kind);
-  const t = document.startViewTransition(swap); t.ready.catch(() => {}); t.updateCallbackDone.catch(() => {});
-  return t.finished.catch(() => {}).then(() => doc.classList.remove(kind));
-}
-let cover; // affischen man tryckte på, den flyger till titelsidan och tillbaka
-const name = (el, v) => { if (el) el.style.viewTransitionName = v; };
-
+const isTitle = (h) => h.startsWith('#/titel/');
 const scroll = {};
-let here = '';
+let here = '', shown = '', viewId = 0, stale = false;
+function fade(swap) {
+  if (!document.startViewTransition || still()) return swap();
+  const t = document.startViewTransition(swap); t.ready.catch(() => {}); t.updateCallbackDone.catch(() => {}); t.finished.catch(() => {});
+}
 async function route(opt = {}) {
   if (!store.token || !$('#view')) return;
-  const prev = here; scroll[here] = scrollY; const back = opt.stay || (route.pop && !route.fwd); route.pop = route.fwd = false; here = location.hash || '#/';
-  const [, a = '', b] = here.split('/'), id = ++navId, alive = () => id === navId && !!store.token;
-  mark(); if (a !== 'sok' && $('.qs input')) $('.qs input').value = '';
+  const back = route.pop && !route.fwd; route.pop = route.fwd = false; here = location.hash || '#/'; closePop();
+  // En titel öppnas som ett lager ovanpå sidan man kom från. Sidan under ligger kvar orörd.
+  if (isTitle(here)) { if (!shown) page('#/', opt, false); openTitle(decodeURIComponent(here.split('/')[2])); mark(); return; }
+  const wasOpen = !modal.hidden; closeTitle();
+  if (here === shown && !opt.stay && !stale) { mark(); return; }
+  await page(here, { ...opt, stay: opt.stay || (wasOpen && here === shown) }, back);
+}
+async function page(hash, opt, back) {
+  if (shown && !opt.stay) scroll[shown] = modal.hidden ? scrollY : scroll[shown] ?? scrollY;
+  const y = opt.stay ? scrollY : back ? scroll[hash] || 0 : 0, first = !shown;
+  if (hash === '#/sok' && shown !== '#/sok') beforeSearch = shown || '#/';
+  shown = hash; stale = false; mark();
+  const [, a = '', b] = hash.split('/'), id = ++viewId, alive = () => id === viewId && !!store.token;
+  if (a !== 'sok' && $('.qs input')?.value) { $('.qs input').value = ''; V.setQuery(''); openSearch(false); }
   const el = document.createElement('main'); el.id = 'view'; el.tabIndex = -1;
-  const view = { '': V.home, bibliotek: V.library, favoriter: (e, _, al) => V.library(e, 'favoriter', al), sok: V.search, titel: V.detail, server: V.server, swipe }[a] || V.home;
+  const view = { '': V.home, bibliotek: V.library, favoriter: (e, _, al) => V.library(e, 'favoriter', al), sok: V.search, server: V.server, swipe }[a] || V.home;
   const load = async () => { try { await view(el, b && decodeURIComponent(b), alive); } catch (e) { if (alive() && e.status !== 401) set(el, V.failed(e)); } };
-  const place = () => { $('#view').replaceWith(el); if (frame) frame.hidden = a !== 'swipe'; document.body.classList.toggle('swiping', a === 'swipe'); scrollTo(0, back ? scroll[here] || 0 : 0); };
+  const place = () => { $('#view').replaceWith(el); if (frame) frame.hidden = a !== 'swipe'; document.body.classList.toggle('swiping', a === 'swipe'); scrollTo(0, y); };
   if (a === 'sok' || a === 'swipe') { place(); return load(); }
-  // Hämta först, byt sida sedan. Dröjer det visas laddningssidan så länge.
-  document.body.classList.add('going');
-  const p = load(); await Promise.race([p, new Promise((r) => setTimeout(r, 450))]);
+  const p = load(); await Promise.race([p, new Promise((r) => setTimeout(r, opt.stay ? 4000 : first ? 0 : 250))]);
   if (!alive()) return;
-  document.body.classList.remove('going');
-  if (opt.stay || !prev) place();
-  else {
-    const old = $('.t-poster'), hit = cover?.isConnected && cover.closest('a')?.getAttribute('href') === here ? cover : null; cover = null;
-    if (hit) { name(old, 'none'); name(hit, 'cover'); }
-    let home;
-    transition('page', () => {
-      name(hit, ''); place();
-      if (!$('.t-poster', el) && prev.startsWith('#/titel/')) { home = $$(`.poster a[href="${prev}"] .pic`, el).find((x) => { const r = x.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight && r.left < innerWidth && r.right > 0; }); name(home, 'cover'); }
-    }).then(() => name(home, ''));
-  }
-  await p; if (alive() && back) scrollTo(0, scroll[here] || 0);
+  if (opt.stay || first) place(); else fade(place);
+  await p; if (alive() && y && Math.abs(scrollY - y) > 4) scrollTo(0, y);
 }
-document.addEventListener('click', (e) => { const l = e.target.closest('a[href^="#/"]'); if (l) { route.fwd = true; cover = $('.pic', l); } }, true);
-
-// Affischerna lutar efter muspekaren.
-if (matchMedia('(hover: hover)').matches) {
-  let last;
-  const flat = () => { if (last) { last.style.transform = ''; last = null; } };
-  document.addEventListener('pointermove', (e) => {
-    const x = e.target.closest?.('.poster')?.querySelector('.pic'); if (x !== last) flat(); if (!x || still()) return;
-    const r = x.parentNode.getBoundingClientRect(), h = x.offsetHeight, fx = (e.clientX - r.left) / r.width - 0.5, fy = Math.min(1, (e.clientY - r.top) / h) - 0.5;
-    last = x; x.style.transform = `perspective(700px) rotateX(${(-fy * 13).toFixed(1)}deg) rotateY(${(fx * 15).toFixed(1)}deg) scale(1.04)`; x.style.setProperty('--gx', (fx + 0.5) * 100 + '%'); x.style.setProperty('--gy', (fy + 0.5) * 100 + '%');
-  }, { passive: true });
-  document.addEventListener('pointerleave', flat);
+let titleId = 0, lastFocus;
+function openTitle(id) {
+  const my = ++titleId, fresh = modal.hidden, alive = () => my === titleId && !!store.token;
+  if (fresh) { lastFocus = document.activeElement; scroll[shown] = scrollY; doc.style.setProperty('--sb', innerWidth - doc.clientWidth + 'px'); doc.classList.add('locked'); modal.hidden = false; $('#app').inert = true; }
+  set(modal, html`<article class="d ${fresh ? 'in' : ''}" role="dialog" aria-modal="true" tabindex="-1"><button class="rb x-btn" data-act="close" aria-label="${tr('Stäng')}">${icon('close')}</button><div class="d-in"></div></article>`);
+  modal.scrollTop = 0; const el = $('.d-in', modal); $('.d', modal).focus({ preventScroll: true });
+  V.detail(el, id, alive).then(() => { if (alive()) $('.d', modal).setAttribute('aria-label', $('.logo', el)?.textContent.trim() || $('.logo img', el)?.alt || ''); }).catch((e) => { if (alive() && e.status !== 401) set(el, V.failed(e)); });
 }
+function closeTitle() {
+  if (modal.hidden) return; titleId++; $('#app').inert = false; doc.classList.remove('locked');
+  const d = $('.d', modal), done = () => { if (!isTitle(location.hash)) { modal.hidden = true; modal.className = ''; set(modal, ''); } };
+  if (still()) done(); else { modal.className = 'out'; setTimeout(done, 180); }
+  lastFocus?.isConnected && lastFocus.focus({ preventScroll: true });
+}
+const leaveTitle = () => { route.fwd = true; location.hash = shown || '#/'; };
+modal.addEventListener('click', (e) => { if (e.target === modal) leaveTitle(); });
+document.addEventListener('click', (e) => { if (e.target.closest('a[href^="#/"]')) route.fwd = true; }, true);
 addEventListener('popstate', () => { route.pop = true; });
-addEventListener('hashchange', () => { if (P.active() && !$('#player').hidden && !P.active().keep) P.close(); route(); });
+addEventListener('hashchange', () => { if (P.active() && !$('#player').hidden) P.close(); route(); });
+
+/* ---------- Kort som växer ---------- */
+const pop = $('#pop');
+let popT, popCard;
+function closePop() { clearTimeout(popT); if (pop.hidden) return; pop.hidden = true; popCard = null; set(pop, ''); }
+function openPop(c) {
+  const i = V.known.get(c.dataset.id); if (!i || !c.isConnected || !modal.hidden && !modal.contains(c)) return;
+  const r = $('.pic', c).getBoundingClientRect(), w = Math.max(300, Math.min(r.width * 1.42, 420)), left = Math.min(innerWidth - w - 14, Math.max(14, r.left + r.width / 2 - w / 2)), h = w * 9 / 16 + 132;
+  const top = Math.max(8, Math.min(innerHeight - h - 8, r.top + r.height / 2 - h / 2));
+  popCard = c; set(pop, html`<div class="pop-c" style="width:${w}px;left:${left}px;top:${top}px;--ox:${r.left + r.width / 2 - left}px;--oy:${r.top + r.height / 2 - top}px;--s:${(r.width / w).toFixed(3)}">${V.preview(i)}</div>`); pop.hidden = false;
+}
+if (matchMedia('(hover: hover) and (min-width: 861px)').matches) {
+  document.addEventListener('pointerover', (e) => {
+    if (e.pointerType !== 'mouse' || P.active()) return;
+    if (!pop.hidden) { if (!pop.contains(e.target) && !popCard?.contains(e.target)) closePop(); else return; }
+    const c = e.target.closest?.('a.card'); clearTimeout(popT); if (c) popT = setTimeout(() => openPop(c), 420);
+  });
+  for (const t of [window, modal]) t.addEventListener('scroll', closePop, { passive: true });
+  addEventListener('blur', closePop);
+}
 
 /* ---------- Jellyswipe ---------- */
 function swipe() {
@@ -160,22 +180,38 @@ async function go(id, start) {
   if (!t) return P.play(i, start);
   toast(tr('Startar på {x}', { x: t.DeviceName })); await R.playOn(t, i, start);
 }
-P.playerEvents.closed(() => { const a = location.hash.split('/')[1] || ''; if (store.token && ['', tr('titel')].includes(a)) setTimeout(() => route({ stay: true }), 400); });
+// Efter en film: uppdatera "Fortsätt titta" och titeln man står på.
+P.playerEvents.closed(() => { if (!store.token) return; setTimeout(() => { if (isTitle(location.hash)) { stale = true; openTitle(decodeURIComponent(location.hash.split('/')[2])); } else if (shown === '#/') page('#/', { stay: true }, false); }, 400); });
+
+// Min lista och sedd: ändra direkt överallt där knappen syns.
+async function flag(b, kind) {
+  const id = b.dataset[kind], on = b.getAttribute('aria-pressed') !== 'true', all = (v) => $$(`[data-${kind}="${id}"]`).forEach((x) => x.setAttribute('aria-pressed', v)), k = V.known.get(id), key = kind === 'fav' ? 'IsFavorite' : 'Played';
+  all(on); b.classList.add('tap'); if (k) k.UserData = { ...k.UserData, [key]: on };
+  try { await api(`/${kind === 'fav' ? 'UserFavoriteItems' : 'UserPlayedItems'}/${id}`, { method: on ? 'POST' : 'DELETE', q: { userId: store.userId } }); stale = true; toast(kind === 'fav' ? on ? tr('Tillagd i Min lista') : tr('Borttagen från Min lista') : on ? tr('Markerad som sedd') : tr('Markerad som osedd')); }
+  catch (e) { all(!on); if (k) k.UserData[key] = !on; toast(e.message, true); }
+}
 
 /* ---------- Konto, färger och språk ---------- */
-const THEMES = { norrsken: 'Norrsken', kobolt: 'Kobolt', arkad: 'Arkad', salong: 'Salong', svartvit: 'Svartvit', dagsljus: 'Dagsljus' };
+// Varje tema har en färg som passar, men den går att byta ut.
+const THEMES = { morkt: ['Mörkt', 'orange'], svart: ['Svart', 'rod'], midnatt: ['Midnatt', 'bla'], skog: ['Skog', 'gron'], vin: ['Vin', 'rosa'], plommon: ['Plommon', 'lila'], kaffe: ['Kaffe', 'gul'], ljust: ['Ljust', 'orange'], gradde: ['Grädde', 'rod'] };
+const FONTS = { urbanist: 'Urbanist', albert: 'Albert', nunito: 'Nunito', serif: 'Source Serif' };
+const ACC = { orange: 'Orange', rod: 'Röd', gul: 'Gul', gron: 'Grön', turkos: 'Turkos', bla: 'Blå', lila: 'Lila', rosa: 'Rosa' };
 const chromeColor = () => { $('meta[name=theme-color]').content = getComputedStyle(doc).getPropertyValue('--bg').trim(); };
 function settings(only) {
   const pr = (x) => raw(`aria-pressed="${x}"`);
-  const body = () => html`${only ? '' : html`<div class="opts"><button data-v="fav">${icon('heart')}<span>${tr('Favoriter')}</span></button>${store.admin ? html`<button data-v="server">${icon('server')}<span>Server</span></button>` : ''}</div>`}
-    <h3>${tr('Färgtema')}</h3><div class="themes">${Object.entries(THEMES).map(([k, n]) => html`<button data-v="t:${k}" data-theme="${k}" ${pr(ui.theme === k)}><i></i><span>${tr(n)}</span></button>`)}</div>
+  const body = () => html`${only ? '' : html`<div class="opts"><button data-v="fav">${icon('plus')}<span>${tr('Min lista')}</span></button>${store.admin ? html`<button data-v="server">${icon('server')}<span>Server</span></button>` : ''}</div>`}
+    <h3>${tr('Färgtema')}</h3><div class="themes">${Object.entries(THEMES).map(([k, n]) => html`<button data-v="t:${k}" data-theme="${k}" ${pr(ui.theme === k)}>${tr(n[0])}</button>`)}</div>
+    <h3>${tr('Färg')}</h3><div class="acc">${Object.entries(ACC).map(([k, n]) => html`<button data-v="a:${k}" data-accent="${k}" ${pr(ui.accent === k)} aria-label="${tr(n)}" title="${tr(n)}">${icon('check')}</button>`)}</div>
+    <h3>${tr('Typsnitt')}</h3><div class="fonts">${Object.entries(FONTS).map(([k, n]) => html`<button data-v="f:${k}" data-font="${k}" ${pr(ui.font === k)}>${n}</button>`)}</div>
     <h3>${tr('Språk')}</h3><div class="seg">${Object.entries(LANGS).map(([k, n]) => html`<button data-v="l:${k}" lang="${k}" ${pr(ui.lang === k)}>${n}</button>`)}</div>
     <h3>${tr('Animationer')}</h3><div class="seg"><button data-v="c:" ${pr(!ui.calm)}>${tr('På')}</button><button data-v="c:1" ${pr(!!ui.calm)}>${tr('Av')}</button></div>
     ${only ? '' : html`<div class="opts end"><button data-v="out">${icon('out')}<span>${tr('Logga ut')}</span></button></div>`}`;
-  const s = sheet(only ? tr('Färgtema') : store.userName, body(), (v) => {
-    const [k, x] = v.split(':');
-    if (k === 't') { if (x !== ui.theme) transition('wipe', () => { saveUi({ theme: x }); doc.dataset.theme = x; chromeColor(); set($('.sheet-b', s.el), body()); }); return false; }
-    if (k === 'c') { saveUi({ calm: !!x }); doc.classList.toggle('calm', !!x); set($('.sheet-b', s.el), body()); return false; }
+  const s = sheet(only ? tr('Utseende') : store.userName, body(), (v) => {
+    const [k, x] = v.split(':'), re = () => set($('.sheet-b', s.el), body());
+    if (k === 't') { saveUi({ theme: x, accent: THEMES[x][1] }); ui.apply(); chromeColor(); re(); return false; }
+    if (k === 'f') { saveUi({ font: x }); ui.apply(); re(); return false; }
+    if (k === 'a') { saveUi({ accent: x }); ui.apply(); re(); return false; }
+    if (k === 'c') { saveUi({ calm: !!x }); doc.classList.toggle('calm', !!x); re(); return false; }
     if (k === 'l') {
       if (x === ui.lang) return false;
       saveUi({ lang: x }); doc.lang = x; P.redraw(); dockKey = '';
@@ -183,7 +219,7 @@ function settings(only) {
       if (store.token) start(true); else login(); return;
     }
     if (v === 'server') location.hash = '#/server'; else if (v === 'fav') location.hash = '#/favoriter'; else if (DEMO) toast(tr('Demon har ingen inloggning.')); else logout().then(() => login());
-  });
+  }, { cls: 'side' });
 }
 chromeColor();
 
@@ -205,13 +241,21 @@ async function pickDevice() {
 }
 
 document.addEventListener('click', (e) => {
+  const pg = e.target.closest('[data-pg]');
+  if (pg) { const t = $('.track', pg.parentNode); t.scrollBy({ left: pg.dataset.pg * t.clientWidth * 0.92, behavior: still() ? 'auto' : 'smooth' }); return; }
+  const fv = e.target.closest('[data-fav]'), sn = e.target.closest('[data-seen]');
+  if (fv || sn) { flag(fv || sn, fv ? 'fav' : 'seen'); return; }
   const p = e.target.closest('[data-play]');
-  if (p) { p.disabled = true; go(p.dataset.play, +p.dataset.start || 0).catch((x) => toast(x.message, true)).finally(() => { p.disabled = false; }); return; }
+  if (p) { closePop(); p.disabled = true; go(p.dataset.play, +p.dataset.start || 0).catch((x) => toast(x.message, true)).finally(() => { p.disabled = false; }); return; }
+  const dl = e.target.closest('[data-dl]');
+  if (dl) { download(dl.dataset.dl).catch((x) => toast(x.message, true)); return; }
   const c = e.target.closest('[data-c]');
   if (c) { const s = R.devices().find((x) => x.Id === c.closest('[data-sid]').dataset.sid); if (s) act(s, c.dataset.c).catch((x) => toast(x.message, true)); return; }
   const a = e.target.closest('[data-act]')?.dataset.act;
   if (a === 'devices') pickDevice();
   if (a === 'reload') route({ stay: true });
+  if (a === 'close') leaveTitle();
+  if (a === 'search') openSearch(true);
   if (a === 'me' || a === 'look') settings(a === 'look');
 });
 
@@ -243,9 +287,9 @@ function dock() {
   document.body.classList.toggle('docked', !!on);
   if (key !== dockKey || !el.firstChild && on) {
     dockKey = key; const fresh = !el.firstChild;
-    set(el, on ? html`<div class="rail ${fresh ? 'new' : ''}" data-sid="${s.Id}">${n ? html`<input class="seek" type="range" min="0" max="1000" step="0.1" aria-label="${tr('Position')}">` : ''}
-      <button class="stub" data-act="devices" aria-label="${tr('Spelar på {x}. Byt enhet', { x: s.DeviceName })}">${n ? html`<i class="eq ${p.IsPaused ? 'off' : ''}"><b></b><b></b><b></b><b></b></i>` : icon(devIcon(s))}<span>${s.DeviceName}</span></button>
-      ${n ? html`<a class="tk" href="#/titel/${n.Id}"><b>${titleOf(n)}</b><small>${subOf(n)}</small></a>
+    set(el, on ? html`<div class="rem ${fresh ? 'new' : ''}" data-sid="${s.Id}">${n ? html`<input class="seek" type="range" min="0" max="1000" step="0.1" aria-label="${tr('Position')}">` : ''}
+      <button class="stub" data-act="devices" aria-label="${tr('Spelar på {x}. Byt enhet', { x: s.DeviceName })}">${icon(devIcon(s))}<span>${s.DeviceName}</span></button>
+      ${n ? html`<a class="tk" href="#/titel/${n.Type === 'Episode' && n.SeriesId ? n.SeriesId : n.Id}"><b>${titleOf(n)}</b><small>${subOf(n)}</small></a>
       <div class="tc">${cb('PreviousTrack', 'prev', tr('Föregående'), 'desk')}${cb('b10', 'back10', tr('Bakåt 10 sekunder'))}${cb('PlayPause', p.IsPaused ? 'play' : 'pause', tr('Spela eller pausa'), 'pp')}${cb('f10', 'fwd10', tr('Framåt 10 sekunder'))}${cb('NextTrack', 'next', tr('Nästa'), 'desk')}</div>
       <span class="times desk"></span><div class="tc">${R.can(s, 'SetVolume') ? html`${cb('ToggleMute', p.IsMuted ? 'mute' : 'vol', tr('Ljud av eller på'), 'desk')}<input class="vol desk" type="range" min="0" max="100" value="${p.VolumeLevel ?? 100}" aria-label="${tr('Volym')}">` : ''}${cb('tracks', 'tracks', tr('Ljud, text och volym'))}${cb('Stop', 'stop', tr('Stoppa'), 'desk')}</div>` : html`<div class="tk"><b>${tr('Redo att spela')}</b><small>${tr('Välj något så startar det här')}</small></div>`}</div>` : '');
     volume($('.vol', el), s?.Id);
@@ -259,14 +303,15 @@ function dock() {
 }
 function chrome_() {
   const b = $('.dev'), s = R.target(); if (!b) return;
-  const k = s?.Id + s?.DeviceName; if (b.dataset.k !== k) { b.dataset.k = k; b.classList.toggle('on', !!s); set(b, html`${icon(s ? devIcon(s) : 'cast')}<span>${s ? s.DeviceName : tr('Spela på')}</span>`); b.setAttribute('aria-label', s ? tr('Styr {x}. Byt enhet', { x: s.DeviceName }) : tr('Välj var det ska spelas')); }
+  const k = s?.Id + s?.DeviceName; if (b.dataset.k !== k) { b.dataset.k = k; b.classList.toggle('on', !!s); set(b, html`${icon('cast')}${s ? html`<span>${s.DeviceName}</span>` : ''}`); b.setAttribute('aria-label', s ? tr('Styr {x}. Byt enhet', { x: s.DeviceName }) : tr('Välj var det ska spelas')); b.title = tr('Spela på'); }
   dock();
 }
 R.onChange(chrome_); addEventListener('hashchange', () => setTimeout(chrome_)); setInterval(dock, 1000);
 
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !P.active() && !$('dialog[open]') && !modal.hidden) { e.preventDefault(); leaveTitle(); return; }
   if (e.key !== '/' || P.active() || $('dialog[open]') || e.target.matches?.('input,select,textarea') || e.ctrlKey || e.metaKey) return;
-  const q = $('.qs input'); if (q?.offsetParent) { e.preventDefault(); q.focus(); }
+  if ($('.qs')?.offsetParent && modal.hidden) { e.preventDefault(); openSearch(true); }
 });
 
 start();

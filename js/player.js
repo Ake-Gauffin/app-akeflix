@@ -110,9 +110,50 @@ async function subtitles() {
     const b = URL.createObjectURL(new Blob([await r.text()], { type: 'text/vtt' }));
     if (S !== s || s.sub !== x.Index) return URL.revokeObjectURL(b);
     const t = document.createElement('track'); t.kind = 'subtitles'; t.label = x.DisplayTitle || tr('Undertext'); t.srclang = (x.Language || 'und').slice(0, 2); t.src = b; t.default = true;
-    t.onload = lift; v.append(t); t.track.mode = 'showing';
+    t.onload = () => { s.shifted = 0; shiftSubs(); lift(); }; v.append(t); t.track.mode = 'showing';
   } catch { toast(tr('Undertexten gick inte att hämta.'), true); }
 }
+// Flyttar texten i tid. Gäller bara filen som spelas, för felet är olika i varje fil.
+function shiftSubs() {
+  const d = (S.delay || 0) - (S.shifted || 0); if (!d) return;
+  for (const t of v.textTracks) for (const c of [...t.cues || []]) { c.startTime += d; c.endTime += d; }
+  S.shifted = S.delay;
+}
+function delay(d) {
+  if (!S) return; const x = streams('Subtitle').find((y) => y.Index === S.sub);
+  if (!x) return toast(tr('Slå på en undertext först.')); if (isBurned(S.sub)) return toast(tr('Den här undertexten ligger i bilden och går inte att flytta.'));
+  S.delay = d ? Math.round(((S.delay || 0) + d) * 100) / 100 : 0; shiftSubs(); return true;
+}
+const delayText = () => { const d = S.delay || 0; return d ? tr(d > 0 ? '{x} s senare' : '{x} s tidigare', { x: Math.abs(d).toLocaleString(locale()) }) : tr('I takt'); };
+const nudge = (d) => { if (delay(d)) toast(`${tr('Undertext')}: ${delayText()}`); };
+const subSize = () => { root.dataset.sub = store.subSize || 'm'; };
+
+/* ---------- Hastighet och insomning ---------- */
+let rate = 1, nap = null, fading;
+function setRate(r) { rate = r; v.defaultPlaybackRate = v.playbackRate = r; badge(); }
+// nap: { at: tidpunkt } eller { end: true } för "när det här är slut". Följer med till nästa avsnitt.
+function setNap(x) {
+  clearInterval(nap?.t); endFade(); nap = null;
+  if (x === 'end') nap = { end: true };
+  else if (+x) { nap = { at: Date.now() + x * 6e4 }; nap.t = setInterval(napTick, 1000); }
+  badge();
+}
+function napTick() {
+  const left = nap.at - Date.now(); badge();
+  if (left <= 6e4 && !nap.said) { nap.said = true; if (S && !v.paused) toast(tr('Pausar om en minut. Godnatt!')); }
+  if (left <= 0) { clearInterval(nap.t); nap = null; badge(); if (S && !v.paused) fadeOut(); }
+}
+function fadeOut() {
+  const from = v.volume; let k = 0;
+  fading = { from, t: setInterval(() => { if (++k < 40 && S && !v.paused) { v.volume = from * (1 - k / 40); return; } v.pause(); endFade(); }, 150) };
+}
+function endFade() { if (fading) { clearInterval(fading.t); v.volume = fading.from; fading = null; } }
+function badge() {
+  const b = $('.p-badge', root); if (!b) return;
+  const t = [rate !== 1 ? `${rate.toLocaleString(locale())}×` : '', nap ? (nap.end ? tr('Stannar efter den här') : tr('Pausar om {x} min', { x: Math.max(1, Math.ceil((nap.at - Date.now()) / 6e4)) })) : ''].filter(Boolean);
+  b.hidden = !t.length; const h = t.join(', '); if (b.textContent !== h) b.textContent = h;
+}
+
 export function setSub(n) {
   if (!S || S.sub === n) return;
   const reload = isBurned(S.sub) || isBurned(n); S.sub = n;
@@ -148,6 +189,7 @@ export async function close() {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   root.hidden = true; document.body.classList.remove('playing');
   if ('mediaSession' in navigator) navigator.mediaSession.metadata = null;
+  setNap(0); setRate(1);
   await stop(); onEnd();
 }
 export function step(d) {
@@ -160,7 +202,7 @@ export function step(d) {
 }
 export const seek = (t) => { if (S) { v.currentTime = Math.max(0, Math.min(t, S.runtime || t)) / TICK; wake(); tick(); } };
 export const toggle = () => v.paused ? v.play().catch(() => {}) : v.pause();
-export const setVolume = (n) => { v.volume = Math.min(1, Math.max(0, n)); v.muted = false; save({ volume: v.volume }); };
+export const setVolume = (n) => { if (fading) { clearInterval(fading.t); fading = null; } v.volume = Math.min(1, Math.max(0, n)); v.muted = false; save({ volume: v.volume }); };
 export const toggleMute = () => { v.muted = !v.muted; };
 
 /* ---------- Gränssnitt ---------- */
@@ -169,15 +211,15 @@ export const redraw = () => { if (!S) { set(root, ''); v = null; } };
 function ui() {
   if (v) return;
   set(root, html`<video playsinline></video><div class="spin"></div>
-    <div class="p-top"><button class="ib" data-p="close" aria-label="${tr('Stäng spelaren')}">${icon('back')}</button><div class="p-t"><b></b><span></span></div></div>
-    <button class="btn lit p-skip" data-p="skip" hidden></button>
+    <div class="p-top"><button class="ib" data-p="close" aria-label="${tr('Stäng spelaren')}">${icon('back')}</button><div class="p-t"><b></b><span></span></div><button class="p-badge" data-p="playback" hidden></button><button class="ib" data-p="playback" aria-label="${tr('Hastighet och insomning')}" title="${tr('Hastighet och insomning')}">${icon('tune')}</button></div>
+    <button class="btn p-skip" data-p="skip" hidden></button>
     <div class="p-bot"><div class="p-seek"><div class="p-tip" hidden><i></i><span></span></div><input type="range" min="0" max="1000" value="0" step="0.1" aria-label="${tr('Position')}"></div>
       <div class="p-row"><button class="ib" data-p="toggle" aria-label="${tr('Spela eller pausa')}">${icon('pause')}</button><button class="ib" data-p="b10" aria-label="${tr('Bakåt 10 sekunder')}">${icon('back10')}</button><button class="ib" data-p="f10" aria-label="${tr('Framåt 10 sekunder')}">${icon('fwd10')}</button><button class="ib" data-p="next" aria-label="${tr('Nästa avsnitt')}">${icon('next')}</button>
       <span class="p-time"></span><span class="grow"></span>
       <button class="ib p-vol" data-p="mute" aria-label="${tr('Ljud av eller på')}">${icon('vol')}</button><input class="p-vol" type="range" min="0" max="100" aria-label="${tr('Volym')}">
       <button class="ib" data-p="tracks" aria-label="${tr('Ljud och undertexter')}">${icon('tracks')}</button><button class="ib" data-p="pip" aria-label="${tr('Bild i bild')}">${icon('pip')}</button><button class="ib" data-p="full" aria-label="${tr('Helskärm')}">${icon('full')}</button></div></div>`);
   v = $('video', root);
-  v.volume = store.volume ?? 1;
+  v.volume = store.volume ?? 1; subSize(); v.defaultPlaybackRate = rate; badge();
   const sk = $('.p-seek input', root), vol = $('input.p-vol', root), tip = $('.p-tip', root);
   if (!document.pictureInPictureEnabled) $('[data-p=pip]', root).hidden = true;
   v.addEventListener('playing', () => {
@@ -190,7 +232,7 @@ function ui() {
   v.addEventListener('seeked', report);
   v.addEventListener('volumechange', () => { set($('button.p-vol', root), icon(v.muted ? 'mute' : 'vol')); vol.value = v.muted ? 0 : v.volume * 100; fill(vol); });
   v.addEventListener('timeupdate', tick);
-  v.addEventListener('ended', () => step(1));
+  v.addEventListener('ended', () => { if (nap?.end) { toast(tr('Godnatt!')); close(); } else step(1); });
   v.addEventListener('error', () => { if (S && !hls && v.getAttribute('src')) fallback(); });
   vol.value = v.volume * 100; fill(vol); vol.oninput = () => setVolume(vol.value / 100);
   let drag = false;
@@ -211,7 +253,7 @@ function ui() {
   root.onclick = (e) => {
     const a = e.target.closest('[data-p]')?.dataset.p;
     if (!a) { if (e.target === v || e.target.matches('.p-top,.p-bot')) { if (matchMedia('(hover:hover)').matches && e.target === v) toggle(); else if (e.target === v) { root.classList.toggle('idle'); lift(); } } return; }
-    ({ close, toggle, b10: () => seek(now() - 10 * TICK), f10: () => seek(now() + 10 * TICK), next: () => step(1), mute: toggleMute, tracks: menu, full, pip: () => (document.pictureInPictureElement ? document.exitPictureInPicture() : v.requestPictureInPicture()).catch(() => {}), skip: () => { const g = seg(); if (g) g.Type === 'Outro' && S.queue[S.at + 1] ? step(1) : seek(g.EndTicks); } })[a]();
+    ({ close, toggle, b10: () => seek(now() - 10 * TICK), f10: () => seek(now() + 10 * TICK), next: () => step(1), mute: toggleMute, tracks: menu, playback, full, pip: () => (document.pictureInPictureElement ? document.exitPictureInPicture() : v.requestPictureInPicture()).catch(() => {}), skip: () => { const g = seg(); if (g) g.Type === 'Outro' && S.queue[S.at + 1] ? step(1) : seek(g.EndTicks); } })[a]();
   };
   v.addEventListener('dblclick', full);
 }
@@ -221,7 +263,13 @@ const full = () => {
   else v.webkitEnterFullscreen?.(); // iPhone
 };
 // Lyft undertexten när reglagen syns.
-function lift() { const on = !root.classList.contains('idle'); for (const t of v?.textTracks || []) for (const c of t.cues || []) if (c.line === 'auto' || c.line === -4) c.line = on ? -4 : 'auto'; }
+function lift() {
+  if (!v) return; const on = !root.classList.contains('idle');
+  // Webbläsaren räknar i rader om ungefär 6 % av skärmens kortsida, oavsett vald textstorlek. Lyft förbi reglagen plus textens egna rader.
+  const row = Math.min(v.clientWidth, v.clientHeight) * 0.06 || 40, big = { s: 0.78, l: 1.35, xl: 1.75 }[store.subSize] || 1, up = Math.ceil(105 / row);
+  const high = (c) => Math.ceil(big * c.text.split('\n').reduce((n, x) => n + Math.max(1, Math.ceil(x.replace(/<[^>]*>/g, '').length * row * 0.42 * big / v.clientWidth)), 0));
+  for (const t of v.textTracks) for (const c of t.cues || []) { if (c.line === 'auto') c.mine = true; if (c.mine) c.line = on ? -(up + high(c)) : 'auto'; }
+}
 function wake() { const was = root.classList.contains('idle'); root.classList.remove('idle'); if (was) lift(); clearTimeout(idle); idle = setTimeout(() => { if (v && !v.paused && !$('dialog', root)) { root.classList.add('idle'); lift(); } }, 3000); }
 export const fill = (r) => r.style.setProperty('--f', ((r.value - r.min) / (r.max - r.min) * 100 || 0) + '%');
 const seg = () => S?.segs?.find((x) => now() >= x.StartTicks && now() < x.EndTicks - 2 * TICK);
@@ -247,25 +295,47 @@ function media() {
 
 const QUAL = [[0, 'Original'], ...[20, 10, 6, 3, 1.5].map((n) => [n * 1e6, n])];
 export const trackList = (list, cur, kind, off) => html`<div class="opts">${off ? html`<button data-v="${kind}:-1" aria-pressed="${String(cur == null || cur < 0)}">${tr('Av')}</button>` : ''}${list.map((x) => html`<button data-v="${kind}:${x.Index}" aria-pressed="${String(x.Index === cur)}">${x.DisplayTitle || x.Title || x.Language || tr('Spår {x}', { x: x.Index })}</button>`)}</div>`;
+const seg2 = (key, cur, list) => html`<div class="seg wrap" style="--n:${list.length > 5 ? 3 : list.length}">${list.map(([k, n]) => html`<button data-v="${key}:${k}" aria-pressed="${String(String(cur) === String(k))}">${n}</button>`)}</div>`;
+// Panelerna ligger kvar när man ändrar något, så att man kan prova sig fram.
+function panel(title, body, pick) {
+  const s = sheet(title, body(), (val) => { const i = val.indexOf(':'); if (pick(val.slice(0, i), val.slice(i + 1)) === true) return; if (S) { const b = $('.sheet-b', s.el), y = b.scrollTop; set(b, body()); b.scrollTop = y; $(`[data-v="${val}"]`, b)?.focus({ preventScroll: true }); } return false; });
+}
 function menu() {
-  const a = streams('Audio'), t = streams('Subtitle'), copy = /VideoCodec=copy/i.test(S.src?.TranscodingUrl || '');
-  const re = [].concat(S.src?.TranscodingReasons || []).join(', ');
-  sheet(tr('Ljud och undertexter'), html`
+  const a = streams('Audio'), t = streams('Subtitle');
+  panel(tr('Ljud och undertexter'), () => html`
     ${a.length ? html`<h3>${tr('Ljud')}</h3>${trackList(a, S.audio, 'a')}` : ''}
     <h3>${tr('Undertexter')}</h3>${t.length ? trackList(t, S.sub, 's', true) : html`<p class="sheet-p">${tr('Filen har inga undertexter.')}</p>`}
-    <h3>${tr('Kvalitet')}</h3><div class="opts">${QUAL.map(([b, n]) => html`<button data-v="q:${b}" aria-pressed="${String((store.quality || 0) === b)}">${b ? `${n.toLocaleString(locale())} Mbit/s` : n}</button>`)}</div>
+    ${S.sub < 0 || !t.length ? '' : isBurned(S.sub) ? html`<p class="sheet-p">${tr('Den här undertexten ligger i bilden, så storlek och tid går inte att ändra.')}</p>` : html`
+    <h3>${tr('Textstorlek')}</h3>${seg2('z', store.subSize || 'm', [['s', tr('Liten')], ['m', tr('Normal')], ['l', tr('Stor')], ['xl', tr('Störst')]])}
+    <h3>${tr('Textens tid')}</h3><div class="nudge"><button data-v="d:-0.5" aria-label="${tr('Visa texten tidigare')}">−0${sep()}5</button><button data-v="d:-0.1" aria-label="${tr('Visa texten lite tidigare')}">−0${sep()}1</button><button data-v="d:0" title="${tr('Nollställ')}" aria-live="polite">${delayText()}</button><button data-v="d:0.1" aria-label="${tr('Visa texten lite senare')}">+0${sep()}1</button><button data-v="d:0.5" aria-label="${tr('Visa texten senare')}">+0${sep()}5</button></div>
+    <p class="sheet-p">${tr('Kommer texten för sent? Tryck minus. Kommer den för tidigt? Tryck plus.')}</p>`}`,
+  (k, n) => {
+    if (k === 'a') { setAudio(+n); return true; }
+    if (k === 's') { const r = isBurned(S.sub) || isBurned(+n); setSub(+n); return r; }
+    if (k === 'z') { save({ subSize: n }); subSize(); lift(); } else if (k === 'd') delay(+n);
+  });
+}
+const sep = () => locale() === 'sv-SE' ? ',' : '.';
+function playback() {
+  const copy = /VideoCodec=copy/i.test(S.src?.TranscodingUrl || ''), re = [].concat(S.src?.TranscodingReasons || []).join(', ');
+  panel(tr('Hastighet och insomning'), () => html`
+    <h3>${tr('Hastighet')}</h3>${seg2('r', rate, [0.75, 1, 1.25, 1.5, 2].map((n) => [n, n === 1 ? tr('Normal') : `${n.toLocaleString(locale())}×`]))}
+    <h3>${tr('Pausa av sig själv')}</h3>${seg2('n', nap ? nap.end ? 'end' : nap.min : 0, [[0, tr('Av')], ...[15, 30, 45, 60, 90].map((n) => [n, `${n} min`])])}
+    ${seg2('n', nap?.end ? 'end' : '', [['end', S.item.Type === 'Episode' ? tr('Efter det här avsnittet') : tr('När filmen är slut')]])}
+    <h3>${tr('Kvalitet')}</h3>${seg2('q', store.quality || 0, QUAL.map(([b, n]) => [b, b ? `${n.toLocaleString(locale())} Mbit/s` : n]))}
     <p class="sheet-p">${S.method === 'DirectPlay' ? tr('Filen spelas precis som den är. Servern behöver bara skicka den.') : `${tr('Servern packar om eller kodar om filen medan du tittar{x}.', { x: re ? ` (${re})` : '' })} ${copy ? '' : tr('Hackar det? En Raspberry Pi orkar sällan koda om HD-film, prova Original och en undertext i textformat.')}`}</p>`,
-  (val) => {
-    const [k, n] = val.split(':');
-    if (k === 'a') setAudio(+n); else if (k === 's') setSub(+n);
-    else { save({ quality: +n }); S.level = 0; load(now()).catch((e) => toast(e.message, true)); }
+  (k, n) => {
+    if (k === 'r') setRate(+n);
+    else if (k === 'n') { setNap(n); if (nap && !nap.end) nap.min = +n; }
+    else { save({ quality: +n }); S.level = 0; load(now()).catch((e) => toast(e.message, true)); return true; }
   });
 }
 
+const spd = (d) => { const L = [0.75, 1, 1.25, 1.5, 2]; setRate(L[Math.min(4, Math.max(0, L.indexOf(rate) + d))]); toast(`${tr('Hastighet')}: ${rate.toLocaleString(locale())}×`); };
 document.addEventListener('keydown', (e) => {
   if (!S || root.hidden || $('dialog[open]') || e.ctrlKey || e.metaKey || e.altKey) return;
   const inRange = e.target.matches?.('input');
-  const k = { ' ': toggle, k: toggle, ArrowLeft: () => seek(now() - 10 * TICK), j: () => seek(now() - 10 * TICK), ArrowRight: () => seek(now() + 10 * TICK), l: () => seek(now() + 10 * TICK), ArrowUp: () => setVolume(v.volume + 0.05), ArrowDown: () => setVolume(v.volume - 0.05), f: full, m: toggleMute, n: () => step(1), c: menu, Escape: close }[e.key];
+  const k = { ' ': toggle, k: toggle, ArrowLeft: () => seek(now() - 10 * TICK), j: () => seek(now() - 10 * TICK), ArrowRight: () => seek(now() + 10 * TICK), l: () => seek(now() + 10 * TICK), ArrowUp: () => setVolume(v.volume + 0.05), ArrowDown: () => setVolume(v.volume - 0.05), f: full, m: toggleMute, n: () => step(1), c: menu, s: playback, g: () => nudge(-0.1), h: () => nudge(0.1), '<': () => spd(-1), '>': () => spd(1), Escape: close }[e.key];
   if (!k || (inRange && e.target.matches('.p-vol') && e.key.startsWith('Arrow'))) return;
   if (e.key === ' ' && e.target.matches?.('button')) return;
   e.preventDefault(); k(); wake();
