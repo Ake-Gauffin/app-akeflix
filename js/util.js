@@ -8,7 +8,13 @@ const put = (v) => v == null || v === false || v === true ? '' : v instanceof Ra
 export const html = (s, ...v) => new Raw(s.reduce((a, p, i) => a + p + (i < v.length ? put(v[i]) : ''), ''));
 export const $ = (q, r = document) => r.querySelector(q);
 export const $$ = (q, r = document) => [...r.querySelectorAll(q)];
-export const set = (el, h) => { if (el) el.innerHTML = put(h); };
+export const set = (el, h) => { if (el) { el.innerHTML = put(h); el.querySelectorAll('img').forEach(shown); } };
+// Bilder tonas in när de laddat klart i stället för att poppa upp.
+const shown = (i) => { if (i.complete) i.classList.add('ok'); };
+document.addEventListener('load', (e) => e.target.tagName === 'IMG' && e.target.classList.add('ok'), true);
+document.addEventListener('error', (e) => e.target.tagName === 'IMG' && e.target.classList.add('ok'), true);
+// Bilder som redan fanns i minnet laddar direkt, utan load-händelse vi hinner se.
+new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1) (n.tagName === 'IMG' ? [n] : n.querySelectorAll('img')).forEach(shown); }).observe(document.documentElement, { childList: true, subtree: true });
 
 const SOLID = new Set(['play', 'pause', 'stop', 'next', 'prev']);
 export const icon = (n) => raw(`<svg class="i${SOLID.has(n) ? ' solid' : ''}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`);

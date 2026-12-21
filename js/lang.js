@@ -312,6 +312,7 @@ const en = {
   "Den är sparad i ett format som webbläsaren inte klarar. Akeflix kan hämta en version som fungerar i stället.": "It is saved in a format your browser can't play. Akeflix can download a version that works instead.",
   "Hämta om": "Download again",
   "Slutar {x}": "Ends at {x}",
+  "karusell": "carousel",
 };
 const DICT = { en };
 export const tr = (s, v) => { const x = DICT[ui.lang]?.[s] ?? s; return v ? x.replace(/\{(\w+)\}/g, (m, k) => v[k] ?? m) : x; };

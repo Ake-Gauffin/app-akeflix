@@ -39,14 +39,18 @@ export function rails(el) {
     w.dataset.on = 1; const t = $('.track', w), [l, r] = $$('.pg', w);
     const upd = () => { l.hidden = t.scrollLeft < 8; r.hidden = t.scrollLeft + t.clientWidth > t.scrollWidth - 8; };
     t.addEventListener('scroll', upd, { passive: true }); new ResizeObserver(upd).observe(t);
+    // Raden glider in när man kommer fram till den.
+    const ro = w.closest('.row'); if (!ro || !seeRows) return;
+    [...t.children].slice(0, 10).forEach((c, k) => c.style.setProperty('--k', k)); ro.classList.add('wait'); seeRows.observe(ro);
   });
 }
+const seeRows = window.IntersectionObserver && new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { e.target.classList.replace('wait', 'seen'); seeRows.unobserve(e.target); } }), { rootMargin: '0px 0px -40px' });
 const loading = () => html`<div class="load" role="status"><span class="spin"></span><span class="sr">${tr('Laddar')}</span></div>`;
 const bones = () => html`<div class="bones" role="status" aria-label="${tr('Laddar')}"><div class="b-h"></div>${[1, 2].map(() => html`<div class="b-r">${[1, 2, 3, 4, 5, 6, 7].map(() => html`<i></i>`)}</div>`)}</div>`;
 export const failed = (e) => html`<div class="empty"><h2>${tr('Det gick inte att ladda')}</h2><p>${e.message}</p><button class="btn play" data-act="reload">${tr('Försök igen')}</button> ${navigator.onLine && e.status !== 0 ? '' : html`<a class="btn" href="#/nedladdningar">${tr('Till nedladdningar')}</a>`}</div>`;
 
 let libs;
-export const resetLibs = () => { libs = null; pick = null; };
+export const resetLibs = () => { libs = null; picks = null; };
 export async function libraries() {
   libs ||= (await api('/UserViews', { q: q0() })).Items.filter((l) => !['music', 'books', 'livetv', 'playlists', 'musicvideos'].includes(l.CollectionType));
   return libs;
@@ -54,24 +58,54 @@ export async function libraries() {
 const TYPES = { movies: 'Movie', tvshows: 'Series', boxsets: 'BoxSet' };
 
 /* ---------- Hem ---------- */
-let pick; // dagens stora titel, samma tills appen laddas om
-const billboard = (h) => html`<section class="bill"><div class="bill-bg">${raw(`<img src="${img(h, 'back', 1920).replace(/"/g, '&quot;')}" alt="" fetchpriority="high">`)}</div><div class="bill-p">${pic(img(h, 'poster', 700))}</div>
-  <div class="bill-t">${logo(h)}<p class="plot">${h.Overview}</p><p class="gen">${(h.Genres || []).slice(0, 3).map((g) => html`<span>${g}</span>`)}</p><div class="acts">${act.play(h)}<a class="btn" href="#/titel/${h.Id}">${icon('info')}${tr('Mer info')}</a></div></div></section>`;
+let picks, at = 0; // dagens stora titlar, samma tills appen laddas om
+const billboard = (h, dir = '') => html`<section class="bill ${dir}" aria-roledescription="karusell"><div class="bill-bg">${raw(`<img src="${img(h, 'back', 1920).replace(/"/g, '&quot;')}" alt="" fetchpriority="high">`)}</div><div class="bill-p">${pic(img(h, 'poster', 700))}</div>
+  <div class="bill-t">${logo(h)}<p class="plot">${h.Overview}</p><p class="gen">${(h.Genres || []).slice(0, 3).map((g) => html`<span>${g}</span>`)}</p><div class="acts">${act.play(h)}<a class="btn" href="#/titel/${h.Id}">${icon('info')}${tr('Mer info')}</a></div>${picks.length > 1 ? html`<div class="bill-dots">${picks.map((p, k) => html`<button data-b="${k}" class="${k === at ? 'on' : ''}" aria-label="${titleOf(p)}" aria-current="${k === at}"></button>`)}</div>` : ''}</div>
+  ${picks.length > 1 ? html`<button class="bill-go prev" data-b="-" aria-label="${tr('Föregående')}">${icon('left')}</button><button class="bill-go next" data-b="+" aria-label="${tr('Nästa')}">${icon('right')}</button>` : ''}</section>`;
+// Dra åt sidan, eller tryck på pilarna och prickarna, för att byta titel.
+function carousel(sec) {
+  if (!sec || picks.length < 2) return;
+  const n = picks.length, go = (k, dir) => {
+    at = (k + n) % n; const t = document.createElement('template'); t.innerHTML = billboard(keep(picks[at]), dir); const nu = t.content.firstElementChild;
+    sec.replaceWith(nu); carousel(nu); [at + 1, at - 1].forEach((j) => { const p = picks[(j + n) % n]; new Image().src = img(p, innerWidth < 860 ? 'poster' : 'back', innerWidth < 860 ? 700 : 1920); });
+  };
+  let x0, y0, dx = 0, on = false, moved = false;
+  sec.addEventListener('pointerdown', (e) => { if (e.button) return; x0 = e.clientX; y0 = e.clientY; dx = 0; on = true; moved = false; });
+  sec.addEventListener('pointermove', (e) => {
+    if (!on) return; dx = e.clientX - x0;
+    if (!moved && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(e.clientY - y0)) { moved = true; sec.setPointerCapture(e.pointerId); sec.classList.add('drag'); }
+    if (moved) sec.style.setProperty('--dx', `${dx * 0.5}px`);
+  });
+  const end = () => { if (!on) return; on = false; sec.classList.remove('drag'); sec.style.removeProperty('--dx'); if (moved && Math.abs(dx) > 50) go(at + (dx < 0 ? 1 : -1), dx < 0 ? 'in-r' : 'in-l'); };
+  sec.addEventListener('pointerup', end); sec.addEventListener('pointercancel', end);
+  sec.addEventListener('click', (e) => {
+    if (moved) { e.preventDefault(); e.stopPropagation(); moved = false; return; } // ett drag är inget klick
+    const b = e.target.closest('[data-b]'); if (!b) return; const v = b.dataset.b;
+    go(v === '+' ? at + 1 : v === '-' ? at - 1 : +v, v === '-' || +v < at ? 'in-l' : 'in-r');
+  }, true);
+  sec.addEventListener('dragstart', (e) => e.preventDefault());
+}
 export async function home(el, _, alive) {
   set(el, bones()); el.classList.add('has-bill');
   const u = q0();
   const [L, res, next, rnd] = await Promise.all([libraries(),
     api('/UserItems/Resume', { q: { ...u, limit: 20, mediaTypes: 'Video', fields: FIELDS } }),
     api('/Shows/NextUp', { q: { ...u, limit: 20, fields: FIELDS, enableResumable: false } }),
-    pick ? null : items({ includeItemTypes: 'Movie,Series', sortBy: 'Random', limit: 12, imageTypes: 'Backdrop', isPlayed: false }).catch(() => ({ Items: [] }))]);
+    picks ? null : items({ includeItemTypes: 'Movie,Series', sortBy: 'Random', limit: 12, imageTypes: 'Backdrop', isPlayed: false }).catch(() => ({ Items: [] }))]);
   const latest = await Promise.all(L.filter((l) => l.CollectionType !== 'boxsets').map((l) => api('/Items/Latest', { q: { ...u, parentId: l.Id, limit: 20, fields: FIELDS } }).then((r) => [l, r]).catch(() => [l, []])));
   if (!alive()) return;
   const cand = [...(rnd?.Items || []), ...latest.flatMap((x) => x[1])].filter((i) => img(i, 'back', 10));
-  pick ||= cand.find((i) => img(i, 'logo', 10) && i.Overview) || cand[0] || res.Items[0];
+  if (!picks) {
+    const seen = new Set(), ok = cand.filter((i) => !seen.has(i.Id) && seen.add(i.Id));
+    picks = [...ok.filter((i) => img(i, 'logo', 10) && i.Overview), ...ok.filter((i) => !(img(i, 'logo', 10) && i.Overview))].slice(0, 6);
+    if (!picks.length && res.Items[0]) picks = [res.Items[0]];
+    at = 0;
+  }
+  const pick = picks[at];
   el.classList.toggle('has-bill', !!pick);
   set(el, html`${pick ? billboard(keep(pick)) : html`<div class="empty"><h2>${tr('Inget att visa än')}</h2><p>${tr('Lägg in film eller serier i Jellyfin så dyker de upp här.')}</p></div>`}
     <div class="rows">${row(tr('Fortsätt titta'), res.Items, watch)}${row(tr('Nästa avsnitt'), next.Items, watch)}${latest.map(([l, r]) => row(tr('Nytt i {x}', { x: l.Name }), r, card, `#/bibliotek/${l.Id}`))}</div><div class="tail"></div>`);
-  rails(el);
+  rails(el); carousel($('.bill', el));
   // Resten av raderna hämtas först när man närmar sig dem.
   const rows = $('.rows', el), tail = $('.tail', el), shown = new Set();
   const add = (title, list, more) => { if (alive() && list.length > 2) { rows.insertAdjacentHTML('beforeend', row(title, list, card, more)); rails(rows); } };
