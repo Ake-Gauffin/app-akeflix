@@ -18,6 +18,10 @@ export const clock = (ticks) => {
   const s = Math.max(0, Math.floor((ticks || 0) / TICK)), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = String(s % 60).padStart(2, '0');
   return h ? `${h}:${String(m).padStart(2, '0')}:${x}` : `${m}:${x}`;
 };
+// Klockslaget då det är slut om man tittar utan paus.
+export const ends = (left, rate = 1) => tr('Slutar {x}', { x: new Date(Date.now() + left / 1e4 / rate).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' }) });
+export const endsAt = (left) => html`<span data-ends="${Math.round(left)}">${ends(left)}</span>`;
+setInterval(() => document.querySelectorAll('[data-ends]').forEach((e) => { e.textContent = ends(+e.dataset.ends); }), 10000);
 export const runtime = (ticks) => {
   const m = Math.round((ticks || 0) / TICK / 60); if (!m) return '';
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} ${tr('tim')}${m % 60 ? ` ${m % 60} min` : ''}`;

@@ -1,6 +1,6 @@
 import { tr, ui, saveUi, LANGS } from './lang.js';
 import { store, save, api, post, base, whenAuthLost, finishLogin, logout, item as getItem, resolvePlay, img, isPhone, CFG, DEMO } from './api.js';
-import { html, raw, $, $$, set, icon, clock, titleOf, subOf, toast, sheet, TICK } from './util.js';
+import { html, raw, $, $$, set, icon, clock, ends, titleOf, subOf, toast, sheet, TICK } from './util.js';
 import * as V from './views.js';
 import * as R from './remote.js';
 import { cast } from './cast.js';
@@ -67,7 +67,9 @@ async function start(stay) {
 let beforeSearch = '#/';
 function openSearch(on) { const q = $('.qs'); if (!q) return; q.classList.toggle('open', on); const i = $('input', q); i.tabIndex = on ? 0 : -1; if (on) i.focus(); }
 function nav(libs) {
-  const ic = { movies: 'film', tvshows: 'tv' }, L = libs.map((l) => ['#/bibliotek/' + l.Id, ic[l.CollectionType] || 'folder', l.Name]);
+  const ic = { movies: 'film', tvshows: 'tv' }, rank = (l) => ['movies', 'tvshows'].indexOf(l.CollectionType) + 1 || 9;
+  // Filmer och serier först, så att de får plats på mobilen.
+  const L = [...libs].sort((a, b) => rank(a) - rank(b)).map((l) => ['#/bibliotek/' + l.Id, ic[l.CollectionType] || 'folder', l.Name]);
   const my = ['#/favoriter', 'plus', tr('Min lista')], dlt = ['#/nedladdningar', 'down2', tr('Nedladdat')], badge = html`<i class="nb" hidden></i>`, sw = CFG.jellyswipe ? [['#/swipe', 'swipe', 'Jellyswipe']] : [];
   set($('.nav'), html`${[['#/', 'home', tr('Hem')], ...L.slice(0, 5), my, ...sw, dlt].map(([h, , n]) => html`<a href="${h}">${n}${h === dlt[0] ? badge : ''}</a>`)}`);
   set($('.tabs'), html`${[['#/', 'home', tr('Hem')], ...L.slice(0, 2), ['#/sok', 'search', tr('Sök')], ...(sw.length ? sw : [my]), dlt].map(([h, i, n]) => html`<a href="${h}">${icon(i)}<span>${n}</span>${h === dlt[0] ? badge : ''}</a>`)}`);
@@ -304,7 +306,7 @@ function dock() {
   }
   if (!on || !n) return;
   const t = R.position(s), sk = $('.seek', el), vo = $('.vol', el);
-  sk.value = n.RunTimeTicks ? t / n.RunTimeTicks * 1000 : 0; P.fill(sk); $('.times', el).textContent = `${clock(t)} / ${clock(n.RunTimeTicks)}`;
+  sk.value = n.RunTimeTicks ? t / n.RunTimeTicks * 1000 : 0; P.fill(sk); $('.times', el).textContent = n.RunTimeTicks ? `${clock(t)} / ${clock(n.RunTimeTicks)}, ${ends(n.RunTimeTicks - t).toLowerCase()}` : clock(t);
   if (vo && p.VolumeLevel != null && document.activeElement !== vo) { vo.value = p.VolumeLevel; P.fill(vo); }
 }
 function chrome_() {

@@ -49,13 +49,14 @@ export async function downloadSeason(series, season, label) {
 /* ---------- Sidan Nedladdningar ---------- */
 const thumbs = new Map();
 const thumb = (d) => { if (d.thumb) { if (!thumbs.has(d.id)) thumbs.set(d.id, URL.createObjectURL(d.thumb)); return thumbs.get(d.id); } return img(d.item, 'thumb', 480) || img(d.item, 'still', 480) || img(d.item, 'back', 480); };
-const pc = (d) => d.size ? Math.min(100, d.got / d.size * 100) : 0;
+const pc = (d) => d.state !== 'done' && d.mode === 'hls' ? (d.part || 0) * 100 : d.size ? Math.min(100, d.got / d.size * 100) : 0;
 const facts = (d) => {
+  const est = d.mode === 'hls' ? '{a} av cirka {b}' : '{a} av {b}', of = () => d.size ? tr(est, { a: size(d.got), b: size(d.size) }) : size(d.got);
   const left = d.speed > 0 && d.size ? (d.size - d.got) / d.speed * 1000 : 0;
-  if (d.state === 'run') return { a: `${Math.floor(pc(d))} %`, b: [tr('{a} av {b}', { a: size(d.got), b: size(d.size) }), d.speed ? `${(d.speed / 1e6).toLocaleString(locale(), { maximumFractionDigits: d.speed < 1e7 ? 1 : 0 })} MB/s` : d.ms ? tr('Väntar på servern') : tr('Startar')], c: [tr('Har laddat i {x}', { x: span(d.ms) }), left ? tr('cirka {x} kvar', { x: span(left) }) : ''] };
+  if (d.state === 'run') return { a: `${Math.floor(pc(d))} %`, b: [of(), d.speed ? `${(d.speed / 1e6).toLocaleString(locale(), { maximumFractionDigits: d.speed < 1e7 ? 1 : 0 })} MB/s` : d.ms ? tr('Väntar på servern') : tr('Startar')], c: [tr('Har laddat i {x}', { x: span(d.ms) }), left ? tr('cirka {x} kvar', { x: span(left) }) : ''] };
   if (d.state === 'done') return { a: '', b: [size(d.size), tr('tog {x}', { x: span(d.ms) }), new Date(d.done).toLocaleDateString(locale(), { day: 'numeric', month: 'short' })], c: [] };
   const s = d.state === 'queue' ? tr('I kö') : d.state === 'pause' ? tr('Pausad') : d.err;
-  return { a: d.got ? `${Math.floor(pc(d))} %` : '', b: [s], c: d.got ? [tr('{a} av {b}', { a: size(d.got), b: size(d.size) }), tr('Har laddat i {x}', { x: span(d.ms) })] : [size(d.size)] };
+  return { a: d.got ? `${Math.floor(pc(d))} %` : '', b: [s], c: d.got ? [of(), tr('Har laddat i {x}', { x: span(d.ms) })] : [size(d.size)] };
 };
 const dots = (l) => l.filter(Boolean).map((x) => html`<span>${x}</span>`);
 const btn = (k, i, l) => html`<button class="rb" data-k="${k}" aria-label="${l}" title="${l}">${icon(i)}</button>`;
@@ -88,7 +89,11 @@ export async function downloadsPage(el, _, alive) {
 }
 async function playLocal(d) {
   const f = await D.file(d), url = f ? URL.createObjectURL(f) : '';
-  await P.play(d.item, d.pos || 0, { url, subs: d.subs, onPos: (t, len) => D.savePos(d, len && t > len * 0.95 ? 0 : t), bye: () => url && URL.revokeObjectURL(url) });
+  const onFail = async () => {
+    if (d.hls) return toast(tr('Webbläsaren klarar inte det här formatet. Spara filen och öppna den i VLC.'), true);
+    if (await confirmSheet(tr('Filen går inte att spela här'), tr('Den är sparad i ett format som webbläsaren inte klarar. Akeflix kan hämta en version som fungerar i stället.'), tr('Hämta om'))) D.redo(d);
+  };
+  await P.play(d.item, d.pos || 0, { url, subs: d.subs, hls: d.hls && f ? await D.loader(d) : null, onFail, onPos: (t, len) => D.savePos(d, len && t > len * 0.95 ? 0 : t), bye: () => url && URL.revokeObjectURL(url) });
 }
 async function save(d) {
   if (DEMO) return toast(tr('Demon har inga filer att ladda ner.'));

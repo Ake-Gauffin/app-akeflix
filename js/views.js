@@ -1,6 +1,6 @@
 import { tr, locale } from './lang.js';
 import { api, items, item as getItem, uid, img, store, FIELDS, post, CFG } from './api.js';
-import { html, raw, $, $$, set, icon, clock, runtime, epCode, titleOf, subOf, toast, confirmSheet } from './util.js';
+import { html, raw, $, $$, set, icon, clock, runtime, endsAt, epCode, titleOf, subOf, toast, confirmSheet } from './util.js';
 
 const q0 = () => ({ userId: uid() });
 // Alla titlar som ritats, så att förhandsvisningen kan öppnas utan att fråga servern igen.
@@ -26,7 +26,7 @@ export const act = {
   seen: (i) => html`<button class="rb" data-seen="${i.Id}" aria-pressed="${String(!!i.UserData?.Played)}" aria-label="${tr('Markera som sedd')}" title="${tr('Markera som sedd')}">${icon('eye')}</button>`,
   save: (i) => i.MediaType === 'Video' ? html`<button class="rb" data-dl="${i.Id}" aria-label="${tr('Ladda ner')}" title="${tr('Ladda ner')}">${icon('down2')}</button>` : '',
 };
-export const facts = (i, seasons) => html`<p class="facts">${i.UserData?.Played ? html`<span>${tr('Sedd')}</span>` : ''}${i.ProductionYear ? html`<span>${i.ProductionYear}</span>` : ''}${i.OfficialRating ? html`<span class="age">${i.OfficialRating}</span>` : ''}${seasons ? html`<span>${seasons} ${seasons === 1 ? tr('säsong') : tr('säsonger')}</span>` : i.RunTimeTicks && i.Type !== 'Series' ? html`<span>${runtime(i.RunTimeTicks)}</span>` : ''}${i.CommunityRating ? html`<span>${i.CommunityRating.toLocaleString(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })}/10</span>` : ''}</p>`;
+export const facts = (i, seasons, end) => html`<p class="facts">${i.UserData?.Played ? html`<span>${tr('Sedd')}</span>` : ''}${i.ProductionYear ? html`<span>${i.ProductionYear}</span>` : ''}${i.OfficialRating ? html`<span class="age">${i.OfficialRating}</span>` : ''}${seasons ? html`<span>${seasons} ${seasons === 1 ? tr('säsong') : tr('säsonger')}</span>` : i.RunTimeTicks && i.Type !== 'Series' ? html`<span>${runtime(i.RunTimeTicks)}</span>${end ? endsAt(i.RunTimeTicks - startOf(i)) : ''}` : ''}${i.CommunityRating ? html`<span>${i.CommunityRating.toLocaleString(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })}/10</span>` : ''}</p>`;
 
 // Ett kort. På mobil visas affischen, på större skärmar den liggande bilden.
 export const card = (i) => { keep(i); const ps = img(i, 'poster', 360); return html`<a class="card ${ps ? 'has-p' : ''}" data-id="${i.Id}" href="#/titel/${pageOf(i)}" aria-label="${titleOf(i)}"><span class="pic">${art(i)}${ps ? html`<img class="p" src="${ps}" alt="" loading="lazy" decoding="async">` : ''}${bar(i)}${i.UserData?.UnplayedItemCount && i.UserData.UnplayedItemCount < 4 ? html`<span class="tag">${tr('{x} kvar att se', { x: i.UserData.UnplayedItemCount })}</span>` : ''}</span></a>`; };
@@ -162,7 +162,7 @@ export async function detail(el, id, alive) {
   set(el, html`<div class="d-hero">${pic(img(i, 'back', 1280) || img(i, 'still', 1280) || img(i, 'poster', 900))}<div class="d-t">${logo(i, 'h2')}
       ${pos ? html`<div class="prog"><span class="bar"><i style="width:${(pos / p.RunTimeTicks * 100).toFixed(1)}%"></i></span><small>${tr('{x} kvar', { x: runtime(p.RunTimeTicks - pos) })}</small></div>` : ''}
       <div class="acts">${coll ? '' : act.play(p, `${pos ? tr('Fortsätt') : tr('Spela')}${ser && p.Type === 'Episode' ? ` ${epCode(p)}` : ''}`)}${pos ? html`<button class="btn" data-play="${p.Id}" data-start="0">${icon('back10')}${tr('Från början')}</button>` : ''}${act.list(i)}${act.seen(i)}${act.save(i)}</div></div></div>
-    <div class="d-b"><div class="d-c"><div>${facts(i, seasons.length)}${i.Type === 'Episode' ? html`<h3 class="ep-h">${epCode(i)} ${i.Name}</h3>` : ''}<p class="plot">${i.Overview || tr('Beskrivning saknas.')}</p></div>
+    <div class="d-b"><div class="d-c"><div>${facts(i, seasons.length, true)}${i.Type === 'Episode' ? html`<h3 class="ep-h">${epCode(i)} ${i.Name}</h3>` : ''}<p class="plot">${i.Overview || tr('Beskrivning saknas.')}</p></div>
       <dl>${cast.length ? html`<dt>${tr('Medverkande')}</dt><dd>${cast.slice(0, 4).join(', ')}</dd>` : ''}${i.Genres?.length ? html`<dt>${tr('Genre')}</dt><dd>${i.Genres.join(', ')}</dd>` : ''}${dir.length ? html`<dt>${tr('Regi')}</dt><dd>${dir.slice(0, 3).join(', ')}</dd>` : ''}${hd ? html`<dt>${tr('Bild')}</dt><dd>${hd}</dd>` : ''}${i.Type === 'Episode' ? html`<dt>${tr('Serie')}</dt><dd><a href="#/titel/${i.SeriesId}">${i.SeriesName}</a></dd>` : ''}</dl></div>
     ${ser && seasons.length ? html`<section class="eps"><header><h3>${tr('Avsnitt')}</h3>${seasons.length > 1 ? html`<label class="sel"><span class="sr">${tr('Säsong')}</span><select>${seasons.map((s) => html`<option value="${s.Id}">${s.Name}</option>`)}</select>${icon('down')}</label>` : html`<span class="one">${seasons[0].Name}</span>`}<button class="rb" data-dls="${i.Id}" aria-label="${tr('Ladda ner säsongen')}" title="${tr('Ladda ner säsongen')}">${icon('down2')}</button></header><ol></ol></section>` : ''}
     ${coll ? html`<section><h3>${tr('I samlingen')}</h3><div class="grid">${kids.map(card)}</div></section>` : ''}

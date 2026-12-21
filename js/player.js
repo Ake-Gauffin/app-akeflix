@@ -1,7 +1,7 @@
 import { tr, locale, ui as prefs } from './lang.js';
 // Spelaren för den här enheten.
 import { api, post, uid, authed, abs, base, authHeader, store, save, img, queueFrom, item as getItem, DEMO } from './api.js';
-import { html, $, $$, set, icon, clock, titleOf, subOf, toast, sheet, TICK } from './util.js';
+import { html, $, $$, set, icon, clock, ends, titleOf, subOf, toast, sheet, TICK } from './util.js';
 
 const root = $('#player');
 let v, hls, S = null, run = 0, idle, rep, onEnd = () => {};
@@ -9,7 +9,7 @@ export const playerEvents = { closed: (f) => { onEnd = f; } };
 export const active = () => S;
 
 /* ---------- Vad klarar webbläsaren? ---------- */
-function profile() {
+export function profile() {
   const el = document.createElement('video');
   const MS = window.ManagedMediaSource || window.MediaSource;
   const ok = (t) => !!el.canPlayType(t).replace('no', '');
@@ -70,7 +70,12 @@ async function load(start) {
   // Filen kan ha bytts ut mot en kortare. Demofilmen är bara 90 sekunder, så där skalas positionen om.
   if (s.runtime && start > s.runtime - 5 * TICK) start = s.start = DEMO ? start / (s.item.RunTimeTicks || start) * s.runtime : 0;
   const sec = start / TICK;
-  if (!direct && !DEMO && window.Hls?.isSupported()) {
+  if (s.local?.hls && window.Hls?.isSupported()) {
+    // Nedladdad i bitar: samma spelare som vid streaming, men bitarna läses från enheten.
+    hls = new Hls({ startPosition: sec, maxBufferLength: 40, backBufferLength: 60, loader: s.local.hls });
+    hls.on(Hls.Events.ERROR, (_, d) => { if (!d.fatal || me !== run) return; if (d.type === 'mediaError' && !s.recovered) { s.recovered = true; hls.recoverMediaError(); } else fallback(); });
+    hls.loadSource('https://lokal.invalid/film.m3u8'); hls.attachMedia(v);
+  } else if (!direct && !DEMO && window.Hls?.isSupported()) {
     // Generösa tidsgränser: en Pi kan behöva en stund på sig för första biten.
     hls = new Hls({ startPosition: sec, maxBufferLength: 40, backBufferLength: 60, manifestLoadingTimeOut: 60000, levelLoadingTimeOut: 60000, fragLoadingTimeOut: 90000 });
     hls.on(Hls.Events.ERROR, (_, d) => {
@@ -89,7 +94,7 @@ async function load(start) {
 // Om direktspelning fallerar: packa om. Om det också fallerar: koda om.
 function fallback() {
   if (!S || S.falling) return;
-  if (S.local) { toast(tr('Webbläsaren klarar inte det här formatet. Spara filen och öppna den i VLC.'), true); return close(); }
+  if (S.local) { const no = S.local.onFail; close(); return no?.(); }
   if (S.level >= 2) { toast(tr('Filen gick inte att spela upp.'), true); return close(); }
   S.falling = true; S.level++;
   load(now() || S.start).catch((e) => { toast(e.message, true); close(); }).finally(() => { if (S) S.falling = false; });
@@ -135,7 +140,8 @@ const subSize = () => { root.dataset.sub = store.subSize || 'm'; };
 
 /* ---------- Hastighet och insomning ---------- */
 let rate = 1, nap = null, fading;
-function setRate(r) { rate = r; v.defaultPlaybackRate = v.playbackRate = r; badge(); }
+function setRate(r) { rate = r; v.defaultPlaybackRate = v.playbackRate = r; badge(); tick(); }
+setInterval(() => { if (S && v?.paused) tick(); }, 5000); // pausad: sluttiden flyttas fram
 // nap: { at: tidpunkt } eller { end: true } för "när det här är slut". Följer med till nästa avsnitt.
 function setNap(x) {
   clearInterval(nap?.t); endFade(); nap = null;
@@ -205,7 +211,7 @@ export function step(d) {
   S = { item: n, queue: q, at, level: 0, audio: null, sub: null, start: 0 };
   labels(); load(0).catch((e) => { toast(e.message, true); close(); });
 }
-export const seek = (t) => { if (S) { v.currentTime = Math.max(0, Math.min(t, S.runtime || t)) / TICK; wake(); tick(); } };
+export const seek = (t) => { if (S) { v.currentTime = Math.max(0, Math.min(t / TICK, (isFinite(v.duration) && v.duration || S.runtime / TICK || 1e9) - 1)); wake(); tick(); } };
 export const toggle = () => v.paused ? v.play().catch(() => {}) : v.pause();
 export const setVolume = (n) => { if (fading) { clearInterval(fading.t); fading = null; } v.volume = Math.min(1, Math.max(0, n)); v.muted = false; save({ volume: v.volume }); };
 export const toggleMute = () => { v.muted = !v.muted; };
@@ -220,7 +226,7 @@ function ui() {
     <button class="btn p-skip" data-p="skip" hidden></button>
     <div class="p-bot"><div class="p-seek"><div class="p-tip" hidden><i></i><span></span></div><input type="range" min="0" max="1000" value="0" step="0.1" aria-label="${tr('Position')}"></div>
       <div class="p-row"><button class="ib" data-p="toggle" aria-label="${tr('Spela eller pausa')}">${icon('pause')}</button><button class="ib" data-p="b10" aria-label="${tr('Bakåt 10 sekunder')}">${icon('back10')}</button><button class="ib" data-p="f10" aria-label="${tr('Framåt 10 sekunder')}">${icon('fwd10')}</button><button class="ib" data-p="next" aria-label="${tr('Nästa avsnitt')}">${icon('next')}</button>
-      <span class="p-time"></span><span class="grow"></span>
+      <span class="p-when"><span class="p-time"></span><span class="p-end"></span></span><span class="grow"></span>
       <button class="ib p-vol" data-p="mute" aria-label="${tr('Ljud av eller på')}">${icon('vol')}</button><input class="p-vol" type="range" min="0" max="100" aria-label="${tr('Volym')}">
       <button class="ib" data-p="tracks" aria-label="${tr('Ljud och undertexter')}">${icon('tracks')}</button><button class="ib" data-p="pip" aria-label="${tr('Bild i bild')}">${icon('pip')}</button><button class="ib" data-p="full" aria-label="${tr('Helskärm')}">${icon('full')}</button></div></div>`);
   v = $('video', root);
@@ -283,6 +289,7 @@ function tick() {
   const t = now(), sk = $('.p-seek input', root);
   if (!ui.drag()) { sk.value = S.runtime ? t / S.runtime * 1000 : 0; fill(sk); }
   $('.p-time', root).textContent = `${clock(t)} / ${clock(S.runtime)}`;
+  $('.p-end', root).textContent = S.runtime ? ends(S.runtime - t, rate) : '';
   const g = seg(), b = $('.p-skip', root); b.hidden = !g;
   if (g) b.textContent = g.Type === 'Intro' ? tr('Hoppa över intro') : g.Type === 'Recap' ? tr('Hoppa över tillbakablick') : S.queue[S.at + 1] ? tr('Nästa avsnitt') : tr('Hoppa över eftertexter');
 }

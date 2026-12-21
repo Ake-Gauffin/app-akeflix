@@ -4,7 +4,7 @@ const dir = () => navigator.storage.getDirectory().then((r) => r.getDirectoryHan
 const DO = {
   async open({ id }) { h?.close(); h = null; h = await (await (await dir()).getFileHandle(id, { create: true })).createSyncAccessHandle(); return h.getSize(); },
   async write({ buf, at }) { const n = h.write(new Uint8Array(buf), { at }); if (n < buf.byteLength) throw new Error('full'); return n; },
-  async cut({ n }) { h.truncate(n); },
+  async cut({ to }) { h.truncate(to); },
   async flush() { h?.flush(); },
   async close() { h?.flush(); h?.close(); h = null; },
   async remove({ id }) { await (await dir()).removeEntry(id).catch(() => {}); },

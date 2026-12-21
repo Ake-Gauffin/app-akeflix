@@ -1,5 +1,6 @@
 // Nedladdningar i appen: kö, förlopp, paus, återuppta och spela utan nät.
-import { authed, img, store, DEMO } from './api.js';
+import { api, post, abs, authed, img, store, uid, DEMO } from './api.js';
+import { profile } from './player.js';
 import { titleOf, subOf, toast } from './util.js';
 import { tr } from './lang.js';
 
@@ -29,7 +30,7 @@ function disk(op, data = {}, move) {
 export async function file(d) {
   if (DEMO) return null;
   const f = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('filmer')).getFileHandle(d.id).then((x) => x.getFile());
-  return f.slice(0, f.size, /mp4|m4v|mov/.test(d.type) ? 'video/mp4' : /webm/.test(d.type) ? 'video/webm' : 'video/x-matroska');
+  return f.slice(0, f.size, d.hls || /mp4|m4v|mov/.test(d.type) ? 'video/mp4' : /webm/.test(d.type) ? 'video/webm' : 'video/x-matroska');
 }
 
 /* ---------- Starta, pausa, ta bort ---------- */
@@ -56,6 +57,8 @@ export async function remove(d) {
   if (!DEMO) { if (cur === d) await running; await disk('remove', { id: d.id }).catch(() => {}); }
   pump();
 }
+// Hämtar om en film som sparats i ett format webbläsaren inte kan spela.
+export async function redo(d) { const { item, title, sub, at, thumb, want, id } = d; await remove(d); const n = { id, item, title, sub, at, thumb, want, type: 'mp4', size: 0, got: 0, ms: 0, state: 'queue', subs: [], pos: 0, mode: 'hls' }; list.unshift(n); await keep(n); emit(true); pump(); }
 export const savePos = (d, t) => { d.pos = t; keep(d); emit(true); };
 
 /* ---------- Själva hämtningen, en fil i taget ---------- */
@@ -67,7 +70,7 @@ async function pump() {
   const d = list.filter((x) => x.state === 'queue').sort((a, b) => a.at - b.at)[0];
   if (!d) { awake?.release().catch(() => {}); awake = null; return; }
   cur = d; d.state = 'run'; d.ctl = new AbortController(); d.win = []; d.speed = 0; emit(true); stayAwake();
-  running = (DEMO ? fake : get)(d).then(async () => { if (d.gone) return; await extras(d); d.state = 'done'; d.done = Date.now(); toast(tr('{x} är nedladdad', { x: [d.title, d.item.Type === 'Episode' ? d.sub : ''].filter(Boolean).join(' ') })); })
+  running = (DEMO ? fake : fetchIt)(d).then(async () => { if (d.gone) return; await extras(d); d.state = 'done'; d.done = Date.now(); toast(tr('{x} är nedladdad', { x: [d.title, d.item.Type === 'Episode' ? d.sub : ''].filter(Boolean).join(' ') })); })
     .catch((e) => { if (d.gone || d.state !== 'run') return; d.state = 'fail'; d.err = e.message === 'full' ? tr('Det finns inte plats på enheten.') : e.status === 403 || e.status === 401 ? tr('Ditt konto får inte göra det här.') : tr('Tappade kontakten med servern. Det som är hämtat är sparat.'); });
   await running; cur = null; if (!d.gone) keep(d); emit(true); pump();
 }
@@ -85,6 +88,71 @@ function tickOf(d) {
     if (t - saved > 3000) { saved = t; keep(d); if (!DEMO) disk('flush').catch(() => {}); }
   };
 }
+// Kan webbläsaren spela originalfilen hämtas den rakt av. Annars hämtas samma ompackade version som vid streaming,
+// i små bitar som läggs efter varandra i en mp4.
+async function fetchIt(d) {
+  if (d.mode === 'raw' || !d.mode && d.got) return get(d); // påbörjad före den här versionen, eller redan avgjort
+  const info = await post(`/Items/${d.item.Id}/PlaybackInfo`, { UserId: uid(), MediaSourceId: d.id, StartTimeTicks: 0, MaxStreamingBitrate: 120e6, SubtitleStreamIndex: -1, DeviceProfile: profile(), EnableDirectPlay: d.mode !== 'hls', EnableDirectStream: true, EnableTranscoding: true, AllowVideoStreamCopy: true, AllowAudioStreamCopy: true }, { userId: uid() });
+  const m = info.MediaSources?.find((x) => x.Id === d.id) || info.MediaSources?.[0];
+  if (!d.mode) d.mode = m?.SupportsDirectPlay || !m?.TranscodingUrl ? 'raw' : 'hls';
+  if (d.mode === 'raw') return get(d);
+  if (!m?.TranscodingUrl) throw Object.assign(new Error('http'), { status: 415, hard: true });
+  const stop = () => api('/Videos/ActiveEncodings', { method: 'DELETE', q: { deviceId: store.deviceId, playSessionId: info.PlaySessionId } }).catch(() => {});
+  try { await pieces(d, abs(m.TranscodingUrl)); } finally { stop(); }
+}
+const bad = (r) => Object.assign(new Error('http'), { status: r.status, hard: r.status === 401 || r.status === 403 });
+async function playlist(u, sig) {
+  for (let k = 0; k < 2; k++) {
+    const r = await fetch(u, { signal: sig }); if (!r.ok) throw bad(r);
+    const t = await r.text(), base = r.url || u;
+    if (!/#EXTINF/.test(t)) { u = new URL(t.split(/\r?\n/).find((l) => l && l[0] !== '#'), base).href; continue; }
+    const out = { init: null, segs: [] }; let dur = 0;
+    for (const l of t.split(/\r?\n/)) {
+      if (l.startsWith('#EXT-X-MAP')) out.init = new URL(/URI="([^"]+)"/.exec(l)[1], base).href;
+      else if (l.startsWith('#EXTINF')) dur = parseFloat(l.slice(8));
+      else if (l && l[0] !== '#') out.segs.push([new URL(l, base).href, dur]);
+    }
+    return out;
+  }
+  throw new Error('spellista');
+}
+async function pieces(d, u) {
+  const tick = tickOf(d), sig = d.ctl.signal, tries = async (f) => { for (let miss = 0; ; ) try { return await f(); } catch (e) { if (sig.aborted || e.hard || ++miss > 5) throw e; d.speed = 0; emit(false); await new Promise((r) => setTimeout(r, miss * 3000)); if (sig.aborted) throw e; } };
+  const grab = async (x) => { const r = await fetch(x, { signal: sig }); if (!r.ok) throw bad(r); return r.arrayBuffer(); };
+  const pl = await tries(() => playlist(u, sig)), total = pl.segs.reduce((a, s) => a + s[1], 0);
+  await disk('open', { id: d.id });
+  try {
+    // Fortsätt efter sista hela biten. Ser listan annorlunda ut än sist börjar vi om.
+    if (!d.hls || d.hls.n !== pl.segs.length) { d.hls = { n: pl.segs.length, init: 0, segs: [] }; d.got = 0; }
+    d.got = d.hls.segs.reduce((a, s) => a + s[1], d.hls.init); await disk('cut', { to: d.got });
+    const put = async (b) => { const n = b.byteLength; await disk('write', { buf: b, at: d.got }, [b]); tick(n); return n; };
+    if (!d.hls.init && pl.init) { d.got = 0; d.hls.init = await put(await tries(() => grab(pl.init))); }
+    let sec = d.hls.segs.reduce((a, s) => a + s[0], 0);
+    for (let k = d.hls.segs.length; k < pl.segs.length; k++) {
+      const b = await tries(() => grab(pl.segs[k][0])); if (sig.aborted) throw new Error('stopp');
+      d.hls.segs.push([pl.segs[k][1], await put(b)]); sec += pl.segs[k][1]; d.part = sec / total; d.size = Math.round(d.got / d.part); show();
+    }
+    d.size = d.got; d.part = 1; d.type = 'mp4';
+  } finally { await disk('close').catch(() => {}); }
+}
+// Läser bitarna från enheten åt spelaren (hls.js).
+export async function loader(d) {
+  const f = await file(d), at = [d.hls.init]; d.hls.segs.forEach((s) => at.push(at.at(-1) + s[1]));
+  const text = `#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:${Math.ceil(Math.max(...d.hls.segs.map((s) => s[0])))}\n${d.hls.init ? '#EXT-X-MAP:URI="start"\n' : ''}${d.hls.segs.map((s, k) => `#EXTINF:${s[0]},\n${k}`).join('\n')}\n#EXT-X-ENDLIST`;
+  return class {
+    constructor() { const z = () => ({ start: 0, first: 0, end: 0 }); this.stats = { aborted: false, loaded: 0, retry: 0, total: 0, chunkCount: 0, bwEstimate: 0, loading: z(), parsing: { start: 0, end: 0 }, buffering: z() }; }
+    async load(ctx, _, cb) {
+      this.context = ctx; const s = this.stats, n = ctx.url.split('/').pop(); s.loading.start = performance.now();
+      await new Promise((r) => setTimeout(r)); // hls.js räknar med att svaret aldrig kommer direkt
+      try {
+        const data = n === 'film.m3u8' ? text : await (n === 'start' ? f.slice(0, d.hls.init) : f.slice(at[+n], at[+n + 1])).arrayBuffer();
+        if (this.dead) return; s.loaded = s.total = data.byteLength || data.length; s.loading.first = s.loading.end = performance.now();
+        cb.onSuccess({ url: ctx.url, data, code: 200 }, s, ctx, null);
+      } catch (e) { if (!this.dead) cb.onError({ code: 0, text: String(e) }, ctx, null, s); }
+    }
+    abort() { this.dead = this.stats.aborted = true; } destroy() { this.dead = true; } getCacheAge() { return null; } getResponseHeader() { return null; }
+  };
+}
 let shown = 0; const show = () => { const t = performance.now(); if (t - shown > 300) { shown = t; emit(false); } };
 async function get(d) {
   const tick = tickOf(d), sig = d.ctl.signal;
@@ -99,7 +167,7 @@ async function get(d) {
         const r = await fetch(authed(`/Items/${d.id}/Download`), { signal: sig, headers: from ? { Range: `bytes=${from}-` } : {} });
         if (r.status === 416) return;
         if (!r.ok) throw Object.assign(new Error('http'), { status: r.status, hard: r.status < 500 });
-        if (from && r.status !== 206) { await disk('cut', { n: 0 }); d.got = 0; } // servern började om från början
+        if (from && r.status !== 206) { await disk('cut', { to: 0 }); d.got = 0; } // servern började om från början
         const len = +r.headers.get('Content-Length'); if (len) d.size = d.got + len;
         const rd = r.body.getReader(); d.win = []; let at = d.got;
         for (;;) { const { done, value } = await rd.read(); if (done) break; const n = value.byteLength, buf = value.byteLength === value.buffer.byteLength ? value.buffer : value.slice().buffer; await disk('write', { buf, at }, [buf]); at += n; miss = 0; tick(n); show(); }
